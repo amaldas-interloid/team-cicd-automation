@@ -1,0 +1,229 @@
+name: Reusable Python CI
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        description: Python version to use for the application
+        required: false
+        type: string
+        default: "3.12"
+
+      package-manager:
+        description: Python package manager (uv, pip, poetry)
+        required: false
+        type: string
+        default: uv
+
+      working-directory:
+        description: Application directory
+        required: false
+        type: string
+        default: "."
+
+      requirements-file:
+        description: Requirements file used by pip
+        required: false
+        type: string
+        default: requirements.txt
+
+      poetry-version:
+        description: Poetry version to install
+        required: false
+        type: string
+        default: "2.2.1"
+
+      lint-command:
+        description: Required lint command for the application
+        required: true
+        type: string
+
+      test-command:
+        description: Required test command
+        required: true
+        type: string
+
+      build-command:
+        description: Optional build command
+        required: false
+        type: string
+        default: ""
+
+      artifact-path:
+        description: Optional path to build output
+        required: false
+        type: string
+        default: ""
+
+      artifact-retention-days:
+        description: Number of days to retain the artifact
+        required: false
+        type: number
+        default: 7
+
+permissions:
+  contents: read
+
+jobs:
+  python-ci:
+    name: Python CI
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Validate package manager
+        env:
+          PACKAGE_MANAGER: ${{ inputs.package-manager }}
+        run: |
+          case "$PACKAGE_MANAGER" in
+            uv|pip|poetry)
+              echo "Package manager: $PACKAGE_MANAGER"
+              ;;
+            *)
+              echo "Unsupported package manager: $PACKAGE_MANAGER"
+              exit 1
+              ;;
+          esac
+
+      - name: Set up uv
+        if: inputs.package-manager == 'uv'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.11"
+          enable-cache: false
+
+      - name: Install Poetry
+        if: inputs.package-manager == 'poetry'
+        env:
+          POETRY_VERSION: ${{ inputs.poetry-version }}
+        run: |
+          python -m pip install "poetry==$POETRY_VERSION"
+          poetry self add poetry-plugin-export==1.9.0
+
+      - name: Install project dependencies
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          PACKAGE_MANAGER: ${{ inputs.package-manager }}
+          REQUIREMENTS_FILE: ${{ inputs.requirements-file }}
+        run: |
+          case "$PACKAGE_MANAGER" in
+            uv)
+              if [[ ! -f uv.lock ]]; then
+                echo "uv.lock is required when using uv."
+                exit 1
+              fi
+              uv sync --locked --all-groups
+              ;;
+
+            pip)
+              if [[ ! -f "$REQUIREMENTS_FILE" ]]; then
+                echo "Requirements file not found: $REQUIREMENTS_FILE"
+                exit 1
+              fi
+              python -m pip install -r "$REQUIREMENTS_FILE"
+              ;;
+
+            poetry)
+              if [[ ! -f pyproject.toml || ! -f poetry.lock ]]; then
+                echo "pyproject.toml and poetry.lock are required for Poetry."
+                exit 1
+              fi
+              poetry install --no-interaction --no-ansi
+              ;;
+          esac
+
+      - name: Run lint
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          PACKAGE_MANAGER: ${{ inputs.package-manager }}
+          COMMAND: ${{ inputs.lint-command }}
+        run: |
+          case "$PACKAGE_MANAGER" in
+            uv) uv run --locked bash -euo pipefail -c "$COMMAND" ;;
+            poetry) poetry run bash -euo pipefail -c "$COMMAND" ;;
+            pip) bash -euo pipefail -c "$COMMAND" ;;
+          esac
+
+      - name: Run tests
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          PACKAGE_MANAGER: ${{ inputs.package-manager }}
+          COMMAND: ${{ inputs.test-command }}
+        run: |
+          case "$PACKAGE_MANAGER" in
+            uv) uv run --locked bash -euo pipefail -c "$COMMAND" ;;
+            poetry) poetry run bash -euo pipefail -c "$COMMAND" ;;
+            pip) bash -euo pipefail -c "$COMMAND" ;;
+          esac
+
+      - name: Run build
+        if: inputs.build-command != ''
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          PACKAGE_MANAGER: ${{ inputs.package-manager }}
+          COMMAND: ${{ inputs.build-command }}
+        run: |
+          case "$PACKAGE_MANAGER" in
+            uv) uv run --locked bash -euo pipefail -c "$COMMAND" ;;
+            poetry) poetry run bash -euo pipefail -c "$COMMAND" ;;
+            pip) bash -euo pipefail -c "$COMMAND" ;;
+          esac
+
+      - name: Export dependencies for security audit
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          PACKAGE_MANAGER: ${{ inputs.package-manager }}
+          REQUIREMENTS_FILE: ${{ inputs.requirements-file }}
+        run: |
+          AUDIT_FILE="$RUNNER_TEMP/python-ci-requirements.txt"
+
+          case "$PACKAGE_MANAGER" in
+            uv)
+              uv export --locked --format requirements-txt \
+                --all-groups --no-emit-project --no-hashes > "$AUDIT_FILE"
+              ;;
+
+            pip)
+              cp "$REQUIREMENTS_FILE" "$AUDIT_FILE"
+              ;;
+
+            poetry)
+              poetry export --format requirements.txt \
+                --all-groups --without-hashes --output "$AUDIT_FILE"
+              ;;
+          esac
+
+          echo "PIP_AUDIT_REQUIREMENTS=$AUDIT_FILE" >> "$GITHUB_ENV"
+
+      - name: Install dependency security scanner
+        run: |
+          python -m pip install "pip-audit==2.10.1"
+
+      - name: Scan dependencies for vulnerabilities
+        run: |
+          pip-audit --requirement "$PIP_AUDIT_REQUIREMENTS"
+
+      - name: Upload build artifact
+        if: inputs.artifact-path != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-build-${{ github.sha }}
+          path: ${{ inputs.artifact-path }}
+          if-no-files-found: error
+          retention-days: ${{ inputs.artifact-retention-days }}

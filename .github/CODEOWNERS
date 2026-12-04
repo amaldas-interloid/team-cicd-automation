@@ -1,0 +1,8 @@
+
+# Default owner for all files
+* @amaldas-interloid
+
+# Specific ownership for important directories
+/.github/ @amaldas-interloid
+/policies/ @amaldas-interloid
+/cdk/ @amaldas-interloid
