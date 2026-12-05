@@ -146,6 +146,10 @@ jobs:
               fi
               poetry install --no-interaction --no-ansi
               ;;
+            *)
+              echo "Unsupported package manager: $PACKAGE_MANAGER"
+              exit 1
+              ;;
           esac
 
       - name: Run lint
@@ -200,12 +204,21 @@ jobs:
               ;;
 
             pip)
-              cp "$REQUIREMENTS_FILE" "$AUDIT_FILE"
+              if [[ ! -f "$REQUIREMENTS_FILE" ]]; then
+                echo "Requirements file not found: $REQUIREMENTS_FILE"
+                exit 1
+              fi
+              AUDIT_FILE="$(realpath "$REQUIREMENTS_FILE")"
               ;;
 
             poetry)
               poetry export --format requirements.txt \
                 --all-groups --without-hashes --output "$AUDIT_FILE"
+              ;;
+
+            *)
+              echo "Unsupported package manager: $PACKAGE_MANAGER"
+              exit 1
               ;;
           esac
 
