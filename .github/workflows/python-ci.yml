@@ -73,6 +73,36 @@ on:
         type: string
         default: ""
 
+      aws-account-id:
+        description: Expected AWS account ID
+        required: false
+        type: string
+        default: ""
+
+      aws-deploy-branch:
+        description: Branch allowed to publish Docker images
+        required: false
+        type: string
+        default: ""
+
+      ecr-repository:
+        description: Amazon ECR repository name
+        required: false
+        type: string
+        default: ""
+
+      dockerfile:
+        description: Path to the Dockerfile
+        required: false
+        type: string
+        default: Dockerfile
+
+      docker-context:
+        description: Docker build context
+        required: false
+        type: string
+        default: "."
+
 permissions:
   contents: read
 
@@ -246,17 +276,61 @@ jobs:
           pip-audit --requirement "$PIP_AUDIT_REQUIREMENTS"
 
       - name: Configure AWS credentials using OIDC
-        if: inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == 'refs/heads/feature/authentication'
+        if: inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.aws-deploy-branch)
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ inputs.aws-role-arn }}
           aws-region: ${{ inputs.aws-region }}
           role-session-name: GitHubActions-${{ github.run_id }}
-          allowed-account-ids: "621594240943"
+          allowed-account-ids: ${{ inputs.aws-account-id }}
 
       - name: Verify AWS identity
-        if: inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == 'refs/heads/feature/authentication'
+        if: inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.aws-deploy-branch)
         run: aws sts get-caller-identity
+
+      - name: Login to Amazon ECR
+        if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.aws-deploy-branch)
+        env:
+          AWS_REGION: ${{ inputs.aws-region }}
+          ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+        run: |
+          AWS_ACCOUNT_ID=$(aws sts get-caller-identity \
+            --query Account \
+            --output text)
+
+          ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+          echo "ECR_REGISTRY=$ECR_REGISTRY" >> "$GITHUB_ENV"
+
+      - name: Build Docker image
+        if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.aws-deploy-branch)
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          ECR_REGISTRY: ${{ env.ECR_REGISTRY }}
+          ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+          IMAGE_TAG: ${{ github.sha }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          DOCKER_CONTEXT: ${{ inputs.docker-context }}
+        run: |
+          docker build \
+            --file "$DOCKERFILE" \
+            --tag "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
+            "$DOCKER_CONTEXT"
+
+      - name: Push Docker image to Amazon ECR
+        if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.aws-deploy-branch)
+        env:
+          ECR_REGISTRY: ${{ env.ECR_REGISTRY }}
+          ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+
+          echo "Successfully pushed:"
+          echo "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
 
       - name: Upload build artifact
         if: inputs.artifact-path != ''
