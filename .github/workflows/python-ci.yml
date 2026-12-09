@@ -306,19 +306,19 @@ jobs:
           echo "ECR_REGISTRY=$ECR_REGISTRY" >> "$GITHUB_ENV"
 
       - name: Build Docker image
-        if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.aws-deploy-branch)
+        if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && inputs.aws-account-id != '' && inputs.aws-deploy-branch != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.aws-deploy-branch)
         working-directory: ${{ inputs.working-directory }}
         env:
           ECR_REGISTRY: ${{ env.ECR_REGISTRY }}
           ECR_REPOSITORY: ${{ inputs.ecr-repository }}
           IMAGE_TAG: ${{ github.sha }}
           DOCKERFILE: ${{ inputs.dockerfile }}
-          DOCKER_CONTEXT: ${{ inputs.docker-context }}
+          BUILD_CONTEXT: ${{ inputs.docker-context }}
         run: |
           docker build \
             --file "$DOCKERFILE" \
             --tag "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
-            "$DOCKER_CONTEXT"
+            "$BUILD_CONTEXT"
 
       - name: Push Docker image to Amazon ECR
         if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.aws-deploy-branch)
