@@ -1,4 +1,12 @@
 {
   "environment": "production",
-  "repository_name": "expense-tracker-prod"
+  "ecr": {
+    "repository_name": "expense-tracker-prod",
+    "image_scan_on_push": true,
+    "image_tag_mutability": "IMMUTABLE",
+    "max_image_count": 10
+  },
+  "github_actions": {
+    "role_name": "GitHubActionsECRPublisher-production"
+  }
 }

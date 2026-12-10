@@ -10,30 +10,52 @@ def create_config(tmp_path, environment, config):
     config_directory.mkdir(parents=True)
 
     config_file = config_directory / "python.json"
-    config_file.write_text(json.dumps(config))
+
+    if isinstance(config, str):
+        config_file.write_text(config, encoding="utf-8")
+    else:
+        config_file.write_text(
+            json.dumps(config),
+            encoding="utf-8",
+        )
 
     return tmp_path
+
+
+def valid_config(environment="development"):
+    return {
+        "environment": environment,
+        "ecr": {
+            "repository_name": "expense-tracker-dev",
+            "image_scan_on_push": True,
+            "image_tag_mutability": "IMMUTABLE",
+            "max_image_count": 10,
+        },
+        "github_actions": {
+            "role_name": "GitHubActionsECRPublisher",
+        },
+    }
 
 
 def test_load_development_config():
     config = load_config("development")
 
     assert config["environment"] == "development"
-    assert config["repository_name"] == "expense-tracker-dev"
+    assert config["ecr"]["repository_name"] == "expense-tracker-dev"
 
 
 def test_load_staging_config():
     config = load_config("staging")
 
     assert config["environment"] == "staging"
-    assert config["repository_name"] == "expense-tracker-staging"
+    assert config["ecr"]["repository_name"] == "expense-tracker-staging"
 
 
 def test_load_production_config():
     config = load_config("production")
 
     assert config["environment"] == "production"
-    assert config["repository_name"] == "expense-tracker-prod"
+    assert config["ecr"]["repository_name"] == "expense-tracker-prod"
 
 
 def test_invalid_environment():
@@ -47,71 +69,67 @@ def test_missing_configuration_file(tmp_path):
 
 
 def test_invalid_json(tmp_path):
-    config_directory = tmp_path / "development"
-    config_directory.mkdir()
-
-    config_file = config_directory / "python.json"
-    config_file.write_text("{invalid json")
+    create_config(tmp_path, "development", "{invalid json")
 
     with pytest.raises(ValueError, match="Invalid JSON configuration"):
         load_config("development", tmp_path)
 
 
 def test_configuration_must_be_json_object(tmp_path):
-    config_directory = tmp_path / "development"
-    config_directory.mkdir()
-
-    config_file = config_directory / "python.json"
-    config_file.write_text(json.dumps(["development"]))
+    create_config(
+        tmp_path,
+        "development",
+        ["development"],
+    )
 
     with pytest.raises(ValueError, match="Configuration must be a JSON object"):
         load_config("development", tmp_path)
 
 
-def test_missing_repository_name(tmp_path):
-    config = {
-        "environment": "development"
-    }
-
-    config_directory = create_config(
-        tmp_path,
-        "development",
-        config,
-    )
-
-    with pytest.raises(ValueError, match="repository_name must be a non-empty string"):
-        load_config("development", config_directory)
-
-
-def test_empty_repository_name(tmp_path):
-    config = {
-        "environment": "development",
-        "repository_name": "   ",
-    }
-
-    config_directory = create_config(
-        tmp_path,
-        "development",
-        config,
-    )
-
-    with pytest.raises(ValueError, match="repository_name must be a non-empty string"):
-        load_config("development", config_directory)
-
-
 def test_environment_mismatch(tmp_path):
-    config = {
-        "environment": "staging",
-        "repository_name": "expense-tracker-staging",
-    }
+    config = valid_config("staging")
 
-    config_directory = create_config(
-        tmp_path,
-        "development",
-        config,
-    )
+    create_config(tmp_path, "development", config)
 
     with pytest.raises(ValueError, match="Environment mismatch"):
-        load_config("development", config_directory)
+        load_config("development", tmp_path)
+
+
+def test_missing_ecr_configuration(tmp_path):
+    config = {"environment": "development"}
+
+    create_config(tmp_path, "development", config)
+
+    with pytest.raises(ValueError, match="ecr must be a JSON object"):
+        load_config("development", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error_message"),
+    [
+        ("repository_name", "", "repository_name"),
+        ("repository_name", 123, "repository_name"),
+        ("image_scan_on_push", "true", "image_scan_on_push"),
+        ("image_tag_mutability", "INVALID", "image_tag_mutability"),
+        ("image_tag_mutability", [], "image_tag_mutability"),
+        ("max_image_count", 0, "max_image_count"),
+        ("max_image_count", -1, "max_image_count"),
+        ("max_image_count", True, "max_image_count"),
+    ],
+)
+def test_invalid_ecr_configuration(
+    tmp_path,
+    field,
+    value,
+    error_message,
+):
+    config = valid_config()
+    config["ecr"][field] = value
+
+    create_config(tmp_path, "development", config)
+
+    with pytest.raises(ValueError, match=error_message):
+        load_config("development", tmp_path)
+
 
 

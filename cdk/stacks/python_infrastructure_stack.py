@@ -1,8 +1,8 @@
-
-from aws_cdk import Stack
+from aws_cdk import Stack, aws_ecr as ecr, aws_iam as iam
 from constructs import Construct
 
 from infra_constructs.ecr import EcrRepository
+from infra_constructs.github_oidc import GitHubActionsRole
 
 
 class PythonInfrastructureStack(Stack):
@@ -13,6 +13,14 @@ class PythonInfrastructureStack(Stack):
         construct_id: str,
         *,
         repository_name: str,
+        image_scan_on_push: bool,
+        image_tag_mutability: ecr.TagMutability,
+        max_image_count: int,
+        github_owner: str,
+        github_repository: str,
+        trusted_branch: str,
+        role_name: str,
+        oidc_provider_arn: str,
         **kwargs,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -21,4 +29,30 @@ class PythonInfrastructureStack(Stack):
             self,
             "PythonApplicationECR",
             repository_name=repository_name,
+            image_scan_on_push=image_scan_on_push,
+            image_tag_mutability=image_tag_mutability,
+            max_image_count=max_image_count,
         )
+
+        # Reference the shared GitHub OIDC provider.
+        self.oidc_provider = (
+            iam.OpenIdConnectProvider
+            .from_open_id_connect_provider_arn(
+                self,
+                "GitHubOidcProvider",
+                oidc_provider_arn,
+            )
+        )
+
+        self.github_actions_role = GitHubActionsRole(
+            self,
+            "GitHubActionsRole",
+            provider=self.oidc_provider,
+            ecr_repository=self.ecr_repository.repository,
+            github_owner=github_owner,
+            github_repository=github_repository,
+            trusted_branch=trusted_branch,
+            role_name=role_name,
+        )
+
+

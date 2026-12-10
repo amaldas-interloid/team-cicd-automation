@@ -79,7 +79,7 @@ on:
         type: string
         default: ""
 
-      aws-deploy-branch:
+      image-publish-branch:
         description: Branch allowed to publish Docker images
         required: false
         type: string
@@ -102,6 +102,29 @@ on:
         required: false
         type: string
         default: "."
+
+      dockerhub-enabled:
+        description: Enable Docker Hub image publishing
+        required: false
+        type: boolean
+        default: false
+
+      dockerhub-username:
+        description: Docker Hub username
+        required: false
+        type: string
+        default: ""
+
+      dockerhub-repository:
+        description: Docker Hub repository name
+        required: false
+        type: string
+        default: ""
+
+    secrets:
+      DOCKERHUB_TOKEN:
+        description: Docker Hub access token
+        required: false
 
 permissions:
   contents: read
@@ -275,8 +298,60 @@ jobs:
         run: |
           pip-audit --requirement "$PIP_AUDIT_REQUIREMENTS"
 
+      - name: Validate image publishing branch
+        if: >-
+          inputs.ecr-repository != '' ||
+          inputs.dockerhub-enabled
+        env:
+          IMAGE_PUBLISH_BRANCH: ${{ inputs.image-publish-branch }}
+        run: |
+          if [ -z "$IMAGE_PUBLISH_BRANCH" ]; then
+            echo "::error::Image publishing branch must be configured."
+            exit 1
+          fi
+
+          echo "Image publishing branch: $IMAGE_PUBLISH_BRANCH"
+
+      - name: Validate Amazon ECR configuration
+        if: >-
+          inputs.ecr-repository != '' &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+        env:
+          AWS_ROLE_ARN: ${{ inputs.aws-role-arn }}
+          AWS_REGION: ${{ inputs.aws-region }}
+          AWS_ACCOUNT_ID: ${{ inputs.aws-account-id }}
+          ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+        run: |
+          if [ -z "$AWS_ROLE_ARN" ]; then
+            echo "::error::AWS role ARN is required for ECR publishing."
+            exit 1
+          fi
+
+          if [ -z "$AWS_REGION" ]; then
+            echo "::error::AWS region is required for ECR publishing."
+            exit 1
+          fi
+
+          if [ -z "$AWS_ACCOUNT_ID" ]; then
+            echo "::error::AWS account ID is required for ECR publishing."
+            exit 1
+          fi
+
+          if [ -z "$ECR_REPOSITORY" ]; then
+            echo "::error::ECR repository name is required."
+            exit 1
+          fi
+
+          echo "Amazon ECR configuration validated successfully."
+
       - name: Configure AWS credentials using OIDC
-        if: inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.aws-deploy-branch)
+        if: >-
+          inputs.ecr-repository != '' &&
+          inputs.aws-role-arn != '' &&
+          inputs.aws-region != '' &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ inputs.aws-role-arn }}
@@ -285,11 +360,16 @@ jobs:
           allowed-account-ids: ${{ inputs.aws-account-id }}
 
       - name: Verify AWS identity
-        if: inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.aws-deploy-branch)
+        if: >-
+          inputs.ecr-repository != '' &&
+          inputs.aws-role-arn != '' &&
+          inputs.aws-region != '' &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
         run: aws sts get-caller-identity
 
       - name: Login to Amazon ECR
-        if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.aws-deploy-branch)
+        if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
         env:
           AWS_REGION: ${{ inputs.aws-region }}
           ECR_REPOSITORY: ${{ inputs.ecr-repository }}
@@ -305,12 +385,54 @@ jobs:
 
           echo "ECR_REGISTRY=$ECR_REGISTRY" >> "$GITHUB_ENV"
 
+      - name: Validate Docker Hub configuration
+        if: >-
+          inputs.dockerhub-enabled &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+        env:
+          DOCKERHUB_USERNAME: ${{ inputs.dockerhub-username }}
+          DOCKERHUB_REPOSITORY: ${{ inputs.dockerhub-repository }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ]; then
+            echo "::error::Docker Hub username is required."
+            exit 1
+          fi
+
+          if [ -z "$DOCKERHUB_REPOSITORY" ]; then
+            echo "::error::Docker Hub repository is required."
+            exit 1
+          fi
+
+          if [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::Docker Hub token is required."
+            exit 1
+          fi
+
+          echo "Docker Hub configuration validated successfully."
+
+      - name: Login to Docker Hub
+        if: >-
+          inputs.dockerhub-enabled &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+        env:
+          DOCKERHUB_USERNAME: ${{ inputs.dockerhub-username }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          echo "$DOCKERHUB_TOKEN" | docker login \
+            --username "$DOCKERHUB_USERNAME" \
+            --password-stdin
+
       - name: Build Docker image
-        if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && inputs.aws-account-id != '' && inputs.aws-deploy-branch != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.aws-deploy-branch)
+        if: >-
+          (inputs.ecr-repository != '' ||
+           inputs.dockerhub-enabled) &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
         working-directory: ${{ inputs.working-directory }}
         env:
-          ECR_REGISTRY: ${{ env.ECR_REGISTRY }}
-          ECR_REPOSITORY: ${{ inputs.ecr-repository }}
           IMAGE_TAG: ${{ github.sha }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           BUILD_CONTEXT: ${{ inputs.docker-context }}
@@ -318,11 +440,59 @@ jobs:
           docker build \
             --provenance=false \
             --file "$DOCKERFILE" \
-            --tag "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
+            --tag "application:$IMAGE_TAG" \
             "$BUILD_CONTEXT"
+          echo "Successfully built:"
+          echo "application:$IMAGE_TAG"
+
+      - name: Tag Docker image for Amazon ECR
+        if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+        env:
+          ECR_REGISTRY: ${{ env.ECR_REGISTRY }}
+          ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker tag \
+            "application:$IMAGE_TAG" \
+            "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+
+      - name: Tag Docker image for Docker Hub
+        if: >-
+          inputs.dockerhub-enabled &&
+          inputs.dockerhub-repository != '' &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+        env:
+          DOCKERHUB_USERNAME: ${{ inputs.dockerhub-username }}
+          DOCKERHUB_REPOSITORY: ${{ inputs.dockerhub-repository }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker tag \
+            "application:$IMAGE_TAG" \
+            "$DOCKERHUB_USERNAME/$DOCKERHUB_REPOSITORY:$IMAGE_TAG"
+
+          echo "Successfully tagged:"
+          echo "$DOCKERHUB_USERNAME/$DOCKERHUB_REPOSITORY:$IMAGE_TAG"
+
+      - name: Push Docker image to Docker Hub
+        if: >-
+          inputs.dockerhub-enabled &&
+          inputs.dockerhub-repository != '' &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+        env:
+          DOCKERHUB_USERNAME: ${{ inputs.dockerhub-username }}
+          DOCKERHUB_REPOSITORY: ${{ inputs.dockerhub-repository }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker push \
+            "$DOCKERHUB_USERNAME/$DOCKERHUB_REPOSITORY:$IMAGE_TAG"
+
+          echo "Successfully pushed:"
+          echo "$DOCKERHUB_USERNAME/$DOCKERHUB_REPOSITORY:$IMAGE_TAG"
 
       - name: Push Docker image to Amazon ECR
-        if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.aws-deploy-branch)
+        if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
         env:
           ECR_REGISTRY: ${{ env.ECR_REGISTRY }}
           ECR_REPOSITORY: ${{ inputs.ecr-repository }}
