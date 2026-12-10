@@ -445,6 +445,22 @@ jobs:
           echo "Successfully built:"
           echo "application:$IMAGE_TAG"
 
+
+      - name: Scan Docker image with Trivy
+        if: >-
+          (inputs.ecr-repository != '' ||
+           inputs.dockerhub-enabled) &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: application:${{ github.sha }}
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+
       - name: Tag Docker image for Amazon ECR
         if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
         env:
