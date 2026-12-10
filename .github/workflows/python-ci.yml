@@ -316,6 +316,7 @@ jobs:
           BUILD_CONTEXT: ${{ inputs.docker-context }}
         run: |
           docker build \
+            --provenance=false \
             --file "$DOCKERFILE" \
             --tag "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
             "$BUILD_CONTEXT"
