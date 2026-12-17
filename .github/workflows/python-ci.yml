@@ -136,7 +136,6 @@ jobs:
 
     permissions:
       contents: read
-      id-token: write
 
     defaults:
       run:
@@ -345,6 +344,126 @@ jobs:
 
           echo "Amazon ECR configuration validated successfully."
 
+      - name: Validate Docker Hub configuration
+        if: >-
+          inputs.dockerhub-enabled &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+        env:
+          DOCKERHUB_USERNAME: ${{ inputs.dockerhub-username }}
+          DOCKERHUB_REPOSITORY: ${{ inputs.dockerhub-repository }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ]; then
+            echo "::error::Docker Hub username is required."
+            exit 1
+          fi
+
+          if [ -z "$DOCKERHUB_REPOSITORY" ]; then
+            echo "::error::Docker Hub repository is required."
+            exit 1
+          fi
+
+          echo "Docker Hub configuration validated successfully."
+
+      - name: Build Docker image
+        if: >-
+          (inputs.ecr-repository != '' ||
+           inputs.dockerhub-enabled) &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          BUILD_CONTEXT: ${{ inputs.docker-context }}
+        run: |
+          docker build \
+            --provenance=false \
+            --file "$DOCKERFILE" \
+            --tag "application:$IMAGE_TAG" \
+            "$BUILD_CONTEXT"
+          echo "Successfully built:"
+          echo "application:$IMAGE_TAG"
+
+
+      - name: Scan Docker image with Trivy
+        if: >-
+          (inputs.ecr-repository != '' ||
+           inputs.dockerhub-enabled) &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: application:${{ github.sha }}
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+
+      - name: Save Docker image artifact
+        if: >-
+          (inputs.ecr-repository != '' ||
+           inputs.dockerhub-enabled) &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker save \
+            --output "$RUNNER_TEMP/docker-image.tar" \
+            "application:$IMAGE_TAG"
+
+      - name: Upload Docker image artifact
+        if: >-
+          (inputs.ecr-repository != '' ||
+           inputs.dockerhub-enabled) &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-image-${{ github.sha }}
+          path: ${{ runner.temp }}/docker-image.tar
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload build artifact
+        if: inputs.artifact-path != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-build-${{ github.sha }}
+          path: ${{ inputs.artifact-path }}
+          if-no-files-found: error
+          retention-days: ${{ inputs.artifact-retention-days }}
+
+  publish-image:
+    name: Publish Image
+    needs: python-ci
+    if: >-
+      (inputs.ecr-repository != '' ||
+       inputs.dockerhub-enabled) &&
+      github.event_name == 'push' &&
+      github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Download Docker image artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docker-image-${{ github.sha }}
+          path: ${{ runner.temp }}
+
+      - name: Load Docker image
+        run: docker load --input "$RUNNER_TEMP/docker-image.tar"
+
       - name: Configure AWS credentials using OIDC
         if: >-
           inputs.ecr-repository != '' &&
@@ -385,32 +504,20 @@ jobs:
 
           echo "ECR_REGISTRY=$ECR_REGISTRY" >> "$GITHUB_ENV"
 
-      - name: Validate Docker Hub configuration
+      - name: Validate Docker Hub token
         if: >-
           inputs.dockerhub-enabled &&
           github.event_name == 'push' &&
           github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
         env:
-          DOCKERHUB_USERNAME: ${{ inputs.dockerhub-username }}
-          DOCKERHUB_REPOSITORY: ${{ inputs.dockerhub-repository }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          if [ -z "$DOCKERHUB_USERNAME" ]; then
-            echo "::error::Docker Hub username is required."
-            exit 1
-          fi
-
-          if [ -z "$DOCKERHUB_REPOSITORY" ]; then
-            echo "::error::Docker Hub repository is required."
-            exit 1
-          fi
-
           if [ -z "$DOCKERHUB_TOKEN" ]; then
             echo "::error::Docker Hub token is required."
             exit 1
           fi
 
-          echo "Docker Hub configuration validated successfully."
+          echo "Docker Hub token validated successfully."
 
       - name: Login to Docker Hub
         if: >-
@@ -424,42 +531,6 @@ jobs:
           echo "$DOCKERHUB_TOKEN" | docker login \
             --username "$DOCKERHUB_USERNAME" \
             --password-stdin
-
-      - name: Build Docker image
-        if: >-
-          (inputs.ecr-repository != '' ||
-           inputs.dockerhub-enabled) &&
-          github.event_name == 'push' &&
-          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
-        working-directory: ${{ inputs.working-directory }}
-        env:
-          IMAGE_TAG: ${{ github.sha }}
-          DOCKERFILE: ${{ inputs.dockerfile }}
-          BUILD_CONTEXT: ${{ inputs.docker-context }}
-        run: |
-          docker build \
-            --provenance=false \
-            --file "$DOCKERFILE" \
-            --tag "application:$IMAGE_TAG" \
-            "$BUILD_CONTEXT"
-          echo "Successfully built:"
-          echo "application:$IMAGE_TAG"
-
-
-      - name: Scan Docker image with Trivy
-        if: >-
-          (inputs.ecr-repository != '' ||
-           inputs.dockerhub-enabled) &&
-          github.event_name == 'push' &&
-          github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: application:${{ github.sha }}
-          format: table
-          exit-code: '1'
-          ignore-unfixed: true
-          vuln-type: os,library
-          severity: HIGH,CRITICAL
 
       - name: Tag Docker image for Amazon ECR
         if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
@@ -518,12 +589,3 @@ jobs:
 
           echo "Successfully pushed:"
           echo "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
-
-      - name: Upload build artifact
-        if: inputs.artifact-path != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: python-build-${{ github.sha }}
-          path: ${{ inputs.artifact-path }}
-          if-no-files-found: error
-          retention-days: ${{ inputs.artifact-retention-days }}
