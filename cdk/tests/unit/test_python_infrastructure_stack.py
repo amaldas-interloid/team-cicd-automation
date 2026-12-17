@@ -1,8 +1,8 @@
 import json
 
+import pytest
 from aws_cdk import App, aws_ecr as ecr
-from aws_cdk.assertions import Template
-
+from aws_cdk.assertions import Match, Template
 
 from stacks.github_identity_stack import GitHubIdentityStack
 from stacks.python_infrastructure_stack import PythonInfrastructureStack
@@ -150,6 +150,12 @@ def test_github_actions_role_configuration():
         == "GitHubActionsECRPublisher"
     )
 
+    assert (
+        role["Properties"]["Description"]
+        == "GitHub Actions role for publishing container images to ECR"
+    )
+    assert "Expense Tracker" not in role["Properties"]["Description"]
+
     trust_policy = role["Properties"]["AssumeRolePolicyDocument"]
     statement = trust_policy["Statement"][0]
 
@@ -212,13 +218,89 @@ def test_github_actions_role_has_ecr_permissions():
         "ecr:UploadLayerPart",
         "ecr:CompleteLayerUpload",
         "ecr:PutImage",
+        "ecr:BatchGetImage",
     }
 
-    actual_actions = {
-        action
+    ecr_logical_id = next(iter(template.find_resources("AWS::ECR::Repository")))
+    expected_repo_arn = {"Fn::GetAtt": [ecr_logical_id, "Arn"]}
+
+    repo_scoped_statement = next(
+        statement
         for statement in statements
-        for action in normalize_actions(statement)
-    }
+        if statement["Resource"] == expected_repo_arn
+    )
 
-    assert publish_actions.issubset(actual_actions)
+    assert publish_actions == normalize_actions(repo_scoped_statement)
+
+
+def test_stack_outputs():
+    template = create_template()
+
+    ecr_logical_id = next(iter(template.find_resources("AWS::ECR::Repository")))
+    role_logical_id = next(iter(template.find_resources("AWS::IAM::Role")))
+
+    template.has_output(
+        "EcrRepositoryName",
+        {
+            "Value": {"Ref": ecr_logical_id},
+            "Description": Match.any_value(),
+        },
+    )
+
+    template.has_output(
+        "EcrRepositoryUri",
+        {
+            "Value": Match.any_value(),
+            "Description": Match.any_value(),
+        },
+    )
+
+    template.has_output(
+        "GitHubActionsRoleArn",
+        {
+            "Value": {"Fn::GetAtt": [role_logical_id, "Arn"]},
+            "Description": Match.any_value(),
+        },
+    )
+
+
+def test_invalid_oidc_provider_arn_raises():
+    app = App()
+
+    with pytest.raises(ValueError, match="oidc_provider_arn"):
+        PythonInfrastructureStack(
+            app,
+            "TestPythonInfrastructureStack",
+            repository_name="expense-tracker-test",
+            image_scan_on_push=True,
+            image_tag_mutability=ecr.TagMutability.IMMUTABLE,
+            max_image_count=10,
+            github_owner="test-owner",
+            github_repository="test-repository",
+            trusted_branch="main",
+            role_name="GitHubActionsECRPublisher",
+            oidc_provider_arn="   ",
+        )
+
+
+def test_invalid_github_role_inputs_raise():
+    app = App()
+
+    with pytest.raises(ValueError, match="must be non-empty strings"):
+        PythonInfrastructureStack(
+            app,
+            "TestPythonInfrastructureStack",
+            repository_name="expense-tracker-test",
+            image_scan_on_push=True,
+            image_tag_mutability=ecr.TagMutability.IMMUTABLE,
+            max_image_count=10,
+            github_owner="",
+            github_repository="test-repository",
+            trusted_branch="main",
+            role_name="GitHubActionsECRPublisher",
+            oidc_provider_arn=(
+                "arn:aws:iam::123456789012:"
+                "oidc-provider/token.actions.githubusercontent.com"
+            ),
+        )
 

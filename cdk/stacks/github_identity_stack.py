@@ -1,8 +1,10 @@
-from aws_cdk import RemovalPolicy, Stack, aws_iam as iam
+from aws_cdk import CfnOutput, RemovalPolicy, Stack, aws_iam as iam
 from constructs import Construct
 
 
 class GitHubIdentityStack(Stack):
+    """Stack provisioning the shared GitHub Actions OIDC identity provider."""
+
     def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
@@ -16,8 +18,13 @@ class GitHubIdentityStack(Stack):
             ],
         )
 
-        self.oidc_provider.apply_removal_policy(
-              RemovalPolicy.RETAIN
-        )
+        self.oidc_provider.apply_removal_policy(RemovalPolicy.RETAIN)
 
         self.provider_arn = self.oidc_provider.attr_arn
+
+        CfnOutput(
+            self,
+            "GitHubOidcProviderArn",
+            value=self.provider_arn,
+            description="ARN of the shared GitHub Actions OIDC provider",
+        )

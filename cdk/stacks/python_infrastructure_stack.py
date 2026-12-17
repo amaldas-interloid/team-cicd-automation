@@ -1,4 +1,4 @@
-from aws_cdk import Stack, aws_ecr as ecr, aws_iam as iam
+from aws_cdk import CfnOutput, Stack, aws_ecr as ecr, aws_iam as iam
 from constructs import Construct
 
 from infra_constructs.ecr import EcrRepository
@@ -6,6 +6,7 @@ from infra_constructs.github_oidc import GitHubActionsRole
 
 
 class PythonInfrastructureStack(Stack):
+    """Stack provisioning an environment ECR repository and GitHub OIDC role."""
 
     def __init__(
         self,
@@ -24,6 +25,9 @@ class PythonInfrastructureStack(Stack):
         **kwargs,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
+
+        if not isinstance(oidc_provider_arn, str) or not oidc_provider_arn.strip():
+            raise ValueError("oidc_provider_arn must be a non-empty string")
 
         self.ecr_repository = EcrRepository(
             self,
@@ -53,6 +57,27 @@ class PythonInfrastructureStack(Stack):
             github_repository=github_repository,
             trusted_branch=trusted_branch,
             role_name=role_name,
+        )
+
+        CfnOutput(
+            self,
+            "EcrRepositoryName",
+            value=self.ecr_repository.repository.repository_name,
+            description="Name of the ECR repository",
+        )
+
+        CfnOutput(
+            self,
+            "EcrRepositoryUri",
+            value=self.ecr_repository.repository.repository_uri,
+            description="URI of the ECR repository",
+        )
+
+        CfnOutput(
+            self,
+            "GitHubActionsRoleArn",
+            value=self.github_actions_role.role.role_arn,
+            description="ARN of the GitHub Actions IAM role",
         )
 
 

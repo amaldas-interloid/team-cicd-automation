@@ -1,0 +1,129 @@
+[1mdiff --git a/cdk/infra_constructs/github_oidc.py b/cdk/infra_constructs/github_oidc.py[m
+[1mindex 0638f0a..cfb08cf 100644[m
+[1m--- a/cdk/infra_constructs/github_oidc.py[m
+[1m+++ b/cdk/infra_constructs/github_oidc.py[m
+[36m@@ -1,26 +1,9 @@[m
+[31m-from aws_cdk import aws_ecr as ecr[m
+[31m-from aws_cdk import aws_iam as iam[m
+[32m+[m[32mfrom aws_cdk import RemovalPolicy, aws_ecr as ecr, aws_iam as iam[m
+ from constructs import Construct[m
+[31m-from aws_cdk import RemovalPolicy[m
+[31m-[m
+[31m-class GitHubOidcProvider(Construct):[m
+[31m-[m
+[31m-    def __init__([m
+[31m-        self,[m
+[31m-        scope: Construct,[m
+[31m-        construct_id: str,[m
+[31m-    ) -> None:[m
+[31m-        super().__init__(scope, construct_id)[m
+[31m-[m
+[31m-        self.provider = iam.OpenIdConnectProvider([m
+[31m-            self,[m
+[31m-            "Provider",[m
+[31m-            url="https://token.actions.githubusercontent.com",[m
+[31m-            client_ids=["sts.amazonaws.com"],[m
+[31m-        )[m
+ [m
+ [m
+ class GitHubActionsRole(Construct):[m
+[32m+[m[32m    """IAM role assumed by GitHub Actions via OIDC to publish images to ECR."""[m
+ [m
+     def __init__([m
+         self,[m
+[36m@@ -70,7 +53,7 @@[m [mclass GitHubActionsRole(Construct):[m
+             "Role",[m
+             role_name=role_name,[m
+             description=([m
+[31m-                "GitHub Actions role for publishing Expense Tracker images to ECR"[m
+[32m+[m[32m                "GitHub Actions role for publishing container images to ECR"[m
+             ),[m
+             assumed_by=github_principal,[m
+             inline_policies={[m
+[1mdiff --git a/cdk/stacks/github_identity_stack.py b/cdk/stacks/github_identity_stack.py[m
+[1mindex b148fc0..792354a 100644[m
+[1m--- a/cdk/stacks/github_identity_stack.py[m
+[1m+++ b/cdk/stacks/github_identity_stack.py[m
+[36m@@ -1,8 +1,10 @@[m
+[31m-from aws_cdk import RemovalPolicy, Stack, aws_iam as iam[m
+[32m+[m[32mfrom aws_cdk import CfnOutput, RemovalPolicy, Stack, aws_iam as iam[m
+ from constructs import Construct[m
+ [m
+ [m
+ class GitHubIdentityStack(Stack):[m
+[32m+[m[32m    """Stack provisioning the shared GitHub Actions OIDC identity provider."""[m
+[32m+[m
+     def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:[m
+         super().__init__(scope, construct_id, **kwargs)[m
+ [m
+[36m@@ -16,8 +18,13 @@[m [mclass GitHubIdentityStack(Stack):[m
+             ],[m
+         )[m
+ [m
+[31m-        self.oidc_provider.apply_removal_policy([m
+[31m-              RemovalPolicy.RETAIN[m
+[31m-        )[m
+[32m+[m[32m        self.oidc_provider.apply_removal_policy(RemovalPolicy.RETAIN)[m
+ [m
+         self.provider_arn = self.oidc_provider.attr_arn[m
+[32m+[m
+[32m+[m[32m        CfnOutput([m
+[32m+[m[32m            self,[m
+[32m+[m[32m            "GitHubOidcProviderArn",[m
+[32m+[m[32m            value=self.provider_arn,[m
+[32m+[m[32m            description="ARN of the shared GitHub Actions OIDC provider",[m
+[32m+[m[32m        )[m
+[1mdiff --git a/cdk/stacks/python_infrastructure_stack.py b/cdk/stacks/python_infrastructure_stack.py[m
+[1mindex d1fbf86..14e536d 100644[m
+[1m--- a/cdk/stacks/python_infrastructure_stack.py[m
+[1m+++ b/cdk/stacks/python_infrastructure_stack.py[m
+[36m@@ -1,4 +1,4 @@[m
+[31m-from aws_cdk import Stack, aws_ecr as ecr, aws_iam as iam[m
+[32m+[m[32mfrom aws_cdk import CfnOutput, Stack, aws_ecr as ecr, aws_iam as iam[m
+ from constructs import Construct[m
+ [m
+ from infra_constructs.ecr import EcrRepository[m
+[36m@@ -6,6 +6,7 @@[m [mfrom infra_constructs.github_oidc import GitHubActionsRole[m
+ [m
+ [m
+ class PythonInfrastructureStack(Stack):[m
+[32m+[m[32m    """Stack provisioning an environment ECR repository and GitHub OIDC role."""[m
+ [m
+     def __init__([m
+         self,[m
+[36m@@ -25,6 +26,9 @@[m [mclass PythonInfrastructureStack(Stack):[m
+     ) -> None:[m
+         super().__init__(scope, construct_id, **kwargs)[m
+ [m
+[32m+[m[32m        if not isinstance(oidc_provider_arn, str) or not oidc_provider_arn.strip():[m
+[32m+[m[32m            raise ValueError("oidc_provider_arn must be a non-empty string")[m
+[32m+[m
+         self.ecr_repository = EcrRepository([m
+             self,[m
+             "PythonApplicationECR",[m
+[36m@@ -55,4 +59,25 @@[m [mclass PythonInfrastructureStack(Stack):[m
+             role_name=role_name,[m
+         )[m
+ [m
+[32m+[m[32m        CfnOutput([m
+[32m+[m[32m            self,[m
+[32m+[m[32m            "EcrRepositoryName",[m
+[32m+[m[32m            value=self.ecr_repository.repository.repository_name,[m
+[32m+[m[32m            description="Name of the ECR repository",[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m        CfnOutput([m
+[32m+[m[32m            self,[m
+[32m+[m[32m            "EcrRepositoryUri",[m
+[32m+[m[32m            value=self.ecr_repository.repository.repository_uri,[m
+[32m+[m[32m            description="URI of the ECR repository",[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m        CfnOutput([m
+[32m+[m[32m            self,[m
+[32m+[m[32m            "GitHubActionsRoleArn",[m
+[32m+[m[32m            value=self.github_actions_role.role.role_arn,[m
+[32m+[m[32m            description="ARN of the GitHub Actions IAM role",[m
+[32m+[m[32m        )[m
+[32m+[m
+ [m

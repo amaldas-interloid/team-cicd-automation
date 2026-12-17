@@ -1,9 +1,8 @@
 import pytest
 
-from aws_cdk import App
+from aws_cdk import App, aws_ecr as ecr
 from aws_cdk.assertions import Template
 
-from aws_cdk import App, aws_ecr as ecr
 from config_loader import load_config
 from stacks.python_infrastructure_stack import (
     PythonInfrastructureStack,

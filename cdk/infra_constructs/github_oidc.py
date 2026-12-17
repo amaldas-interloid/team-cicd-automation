@@ -1,26 +1,9 @@
-from aws_cdk import aws_ecr as ecr
-from aws_cdk import aws_iam as iam
+from aws_cdk import RemovalPolicy, aws_ecr as ecr, aws_iam as iam
 from constructs import Construct
-from aws_cdk import RemovalPolicy
-
-class GitHubOidcProvider(Construct):
-
-    def __init__(
-        self,
-        scope: Construct,
-        construct_id: str,
-    ) -> None:
-        super().__init__(scope, construct_id)
-
-        self.provider = iam.OpenIdConnectProvider(
-            self,
-            "Provider",
-            url="https://token.actions.githubusercontent.com",
-            client_ids=["sts.amazonaws.com"],
-        )
 
 
 class GitHubActionsRole(Construct):
+    """IAM role assumed by GitHub Actions via OIDC to publish images to ECR."""
 
     def __init__(
         self,
@@ -70,7 +53,7 @@ class GitHubActionsRole(Construct):
             "Role",
             role_name=role_name,
             description=(
-                "GitHub Actions role for publishing Expense Tracker images to ECR"
+                "GitHub Actions role for publishing container images to ECR"
             ),
             assumed_by=github_principal,
             inline_policies={
