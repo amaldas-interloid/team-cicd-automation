@@ -2,11 +2,14 @@ from aws_cdk import CfnOutput, Stack, aws_ecr as ecr, aws_iam as iam
 from constructs import Construct
 
 from infra_constructs.ecr import EcrRepository
-from infra_constructs.github_oidc import GitHubActionsRole
+from infra_constructs.github_oidc import (
+    GitHubActionsCdkDeploymentRole,
+    GitHubActionsRole,
+)
 
 
 class PythonInfrastructureStack(Stack):
-    """Stack provisioning an environment ECR repository and GitHub OIDC role."""
+    """Stack provisioning an environment ECR repository and GitHub OIDC roles."""
 
     def __init__(
         self,
@@ -21,6 +24,7 @@ class PythonInfrastructureStack(Stack):
         github_repository: str,
         trusted_branch: str,
         role_name: str,
+        cdk_deploy_role_name: str = "GitHubActionsCDKDeployer",
         oidc_provider_arn: str,
         **kwargs,
     ) -> None:
@@ -59,6 +63,16 @@ class PythonInfrastructureStack(Stack):
             role_name=role_name,
         )
 
+        self.github_actions_cdk_deploy_role = GitHubActionsCdkDeploymentRole(
+            self,
+            "GitHubActionsCdkDeploymentRole",
+            provider=self.oidc_provider,
+            github_owner=github_owner,
+            github_repository=github_repository,
+            trusted_branch=trusted_branch,
+            role_name=cdk_deploy_role_name,
+        )
+
         CfnOutput(
             self,
             "EcrRepositoryName",
@@ -78,6 +92,13 @@ class PythonInfrastructureStack(Stack):
             "GitHubActionsRoleArn",
             value=self.github_actions_role.role.role_arn,
             description="ARN of the GitHub Actions IAM role",
+        )
+
+        CfnOutput(
+            self,
+            "GitHubActionsCdkDeploymentRoleArn",
+            value=self.github_actions_cdk_deploy_role.role.role_arn,
+            description="ARN of the GitHub Actions CDK deployment IAM role",
         )
 
 

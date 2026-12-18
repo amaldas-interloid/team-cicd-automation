@@ -1,9 +1,10 @@
 import json
 
 import pytest
-from aws_cdk import App, aws_ecr as ecr
+from aws_cdk import App, Environment, Stack, aws_ecr as ecr, aws_iam as iam
 from aws_cdk.assertions import Match, Template
 
+from infra_constructs.github_oidc import GitHubActionsCdkDeploymentRole
 from stacks.github_identity_stack import GitHubIdentityStack
 from stacks.python_infrastructure_stack import PythonInfrastructureStack
 
@@ -17,6 +18,8 @@ def create_template(
     github_repository="test-repository",
     trusted_branch="main",
     role_name="GitHubActionsECRPublisher",
+    cdk_deploy_role_name="GitHubActionsCDKDeployer",
+    env=None,
 ):
     app = App()
 
@@ -31,10 +34,12 @@ def create_template(
         github_repository=github_repository,
         trusted_branch=trusted_branch,
         role_name=role_name,
+        cdk_deploy_role_name=cdk_deploy_role_name,
         oidc_provider_arn=(
-             "arn:aws:iam::123456789012:"
+            "arn:aws:iam::123456789012:"
             "oidc-provider/token.actions.githubusercontent.com"
         ),
+        env=env,
     )
 
     return Template.from_stack(stack)
@@ -233,11 +238,217 @@ def test_github_actions_role_has_ecr_permissions():
     assert publish_actions == normalize_actions(repo_scoped_statement)
 
 
+def _find_role_by_name(template: Template, role_name: str):
+    roles = template.find_resources("AWS::IAM::Role")
+    return next(
+        (logical_id, resource)
+        for logical_id, resource in roles.items()
+        if resource["Properties"].get("RoleName") == role_name
+    )
+
+
+def _normalize_actions(statement):
+    actions = statement["Action"]
+    return {actions} if isinstance(actions, str) else set(actions)
+
+
+def test_github_actions_cdk_deploy_role_trust_and_separation():
+    template = create_template(
+        github_owner="vikram-interloid",
+        github_repository="expense_traker-api",
+        trusted_branch="feature/authentication",
+        role_name="CustomECRPublisher",
+        cdk_deploy_role_name="CustomCDKDeployer",
+    )
+
+    roles = template.find_resources("AWS::IAM::Role")
+    assert len(roles) == 2
+
+    _, ecr_role = _find_role_by_name(template, "CustomECRPublisher")
+    _, deploy_role = _find_role_by_name(template, "CustomCDKDeployer")
+    assert ecr_role is not deploy_role
+
+    assert (
+        deploy_role["Properties"]["Description"]
+        == "GitHub Actions role for deploying AWS CDK infrastructure stacks"
+    )
+    assert deploy_role["DeletionPolicy"] == "Retain"
+    assert deploy_role["UpdateReplacePolicy"] == "Retain"
+
+    trust_policy = deploy_role["Properties"]["AssumeRolePolicyDocument"]
+    statements = trust_policy["Statement"]
+    assert len(statements) == 1
+
+    statement = statements[0]
+    assert statement["Effect"] == "Allow"
+    assert statement["Action"] == "sts:AssumeRoleWithWebIdentity"
+    assert statement["Principal"] == {
+        "Federated": (
+            "arn:aws:iam::123456789012:"
+            "oidc-provider/token.actions.githubusercontent.com"
+        )
+    }
+
+    conditions = statement["Condition"]
+    assert (
+        conditions["StringEquals"]["token.actions.githubusercontent.com:aud"]
+        == "sts.amazonaws.com"
+    )
+    assert (
+        conditions["StringLike"]["token.actions.githubusercontent.com:sub"]
+        == "repo:vikram-interloid/expense_traker-api:"
+        "ref:refs/heads/feature/authentication"
+    )
+
+
+def _resolve_partition_join(resource):
+    assert isinstance(resource, dict)
+    parts = resource["Fn::Join"][1]
+    return "".join(
+        "${AWS::Partition}" if part == {"Ref": "AWS::Partition"} else part
+        for part in parts
+    )
+
+
+def test_github_actions_cdk_deploy_role_permissions():
+    template = create_template(
+        env=Environment(account="123456789012", region="us-east-1"),
+    )
+
+    _, deploy_role = _find_role_by_name(template, "GitHubActionsCDKDeployer")
+    props = deploy_role["Properties"]
+
+    # Must not attach AdministratorAccess or other broad managed policies.
+    assert "ManagedPolicyArns" not in props
+
+    policies = props["Policies"]
+    assert len(policies) == 1
+    assert policies[0]["PolicyName"] == "CDKDeployment"
+
+    statements = policies[0]["PolicyDocument"]["Statement"]
+
+    all_actions = set()
+    for statement in statements:
+        assert statement["Effect"] == "Allow"
+        assert statement["Resource"] != "*"
+        all_actions.update(_normalize_actions(statement))
+
+    # Must not grant ECR publishing, IAM mutation, or wildcard permissions.
+    assert not any(action.startswith("ecr:") for action in all_actions)
+    assert not any(action.startswith("iam:") for action in all_actions)
+    assert "*" not in all_actions
+
+    assume_stmt = next(
+        s for s in statements if s["Sid"] == "AssumeCdkBootstrapRoles"
+    )
+    assert _normalize_actions(assume_stmt) == {
+        "sts:AssumeRole",
+        "sts:TagSession",
+    }
+    assert {
+        _resolve_partition_join(resource)
+        for resource in assume_stmt["Resource"]
+    } == {
+        "arn:${AWS::Partition}:iam::123456789012:role/"
+        "cdk-hnb659fds-deploy-role-123456789012-us-east-1",
+        "arn:${AWS::Partition}:iam::123456789012:role/"
+        "cdk-hnb659fds-file-publishing-role-123456789012-us-east-1",
+        "arn:${AWS::Partition}:iam::123456789012:role/"
+        "cdk-hnb659fds-lookup-role-123456789012-us-east-1",
+    }
+
+    ssm_stmt = next(
+        s for s in statements if s["Sid"] == "ReadCdkBootstrapVersion"
+    )
+    assert _normalize_actions(ssm_stmt) == {
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+    }
+    assert (
+        _resolve_partition_join(ssm_stmt["Resource"])
+        == "arn:${AWS::Partition}:ssm:us-east-1:123456789012:"
+        "parameter/cdk-bootstrap/hnb659fds/version"
+    )
+
+    cfn_stmt = next(
+        s for s in statements if s["Sid"] == "ReadCloudFormationStacks"
+    )
+    assert _normalize_actions(cfn_stmt) == {
+        "cloudformation:DescribeStacks",
+        "cloudformation:DescribeStackEvents",
+        "cloudformation:DescribeStackResources",
+        "cloudformation:GetTemplate",
+    }
+    assert (
+        _resolve_partition_join(cfn_stmt["Resource"])
+        == "arn:${AWS::Partition}:cloudformation:us-east-1:123456789012:"
+        "stack/*/*"
+    )
+
+
+def test_reusable_cdk_deployment_role_construct_custom_qualifier():
+    app = App()
+    stack = Stack(
+        app,
+        "StandaloneStack",
+        env=Environment(account="111122223333", region="eu-west-1"),
+    )
+    provider = iam.OpenIdConnectProvider.from_open_id_connect_provider_arn(
+        stack,
+        "Provider",
+        "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com",
+    )
+
+    GitHubActionsCdkDeploymentRole(
+        stack,
+        "ReusableDeployRole",
+        provider=provider,
+        github_owner="org",
+        github_repository="infra",
+        trusted_branch="main",
+        role_name="CustomBootstrapDeployer",
+        bootstrap_qualifier="custom01",
+    )
+
+    template = Template.from_stack(stack)
+    _, role = _find_role_by_name(template, "CustomBootstrapDeployer")
+    statements = role["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+
+    assume_stmt = next(
+        s for s in statements if s["Sid"] == "AssumeCdkBootstrapRoles"
+    )
+    assert {
+        _resolve_partition_join(resource)
+        for resource in assume_stmt["Resource"]
+    } == {
+        "arn:${AWS::Partition}:iam::111122223333:role/"
+        "cdk-custom01-deploy-role-111122223333-eu-west-1",
+        "arn:${AWS::Partition}:iam::111122223333:role/"
+        "cdk-custom01-file-publishing-role-111122223333-eu-west-1",
+        "arn:${AWS::Partition}:iam::111122223333:role/"
+        "cdk-custom01-lookup-role-111122223333-eu-west-1",
+    }
+
+    ssm_stmt = next(
+        s for s in statements if s["Sid"] == "ReadCdkBootstrapVersion"
+    )
+    assert (
+        _resolve_partition_join(ssm_stmt["Resource"])
+        == "arn:${AWS::Partition}:ssm:eu-west-1:111122223333:"
+        "parameter/cdk-bootstrap/custom01/version"
+    )
+
+
 def test_stack_outputs():
     template = create_template()
 
     ecr_logical_id = next(iter(template.find_resources("AWS::ECR::Repository")))
-    role_logical_id = next(iter(template.find_resources("AWS::IAM::Role")))
+    ecr_role_logical_id, _ = _find_role_by_name(
+        template, "GitHubActionsECRPublisher"
+    )
+    deploy_role_logical_id, _ = _find_role_by_name(
+        template, "GitHubActionsCDKDeployer"
+    )
 
     template.has_output(
         "EcrRepositoryName",
@@ -258,7 +469,15 @@ def test_stack_outputs():
     template.has_output(
         "GitHubActionsRoleArn",
         {
-            "Value": {"Fn::GetAtt": [role_logical_id, "Arn"]},
+            "Value": {"Fn::GetAtt": [ecr_role_logical_id, "Arn"]},
+            "Description": Match.any_value(),
+        },
+    )
+
+    template.has_output(
+        "GitHubActionsCdkDeploymentRoleArn",
+        {
+            "Value": {"Fn::GetAtt": [deploy_role_logical_id, "Arn"]},
             "Description": Match.any_value(),
         },
     )
@@ -302,5 +521,50 @@ def test_invalid_github_role_inputs_raise():
                 "arn:aws:iam::123456789012:"
                 "oidc-provider/token.actions.githubusercontent.com"
             ),
+        )
+
+
+def test_invalid_cdk_deploy_role_name_raises():
+    app = App()
+
+    with pytest.raises(ValueError, match="must be non-empty strings"):
+        PythonInfrastructureStack(
+            app,
+            "TestPythonInfrastructureStack",
+            repository_name="expense-tracker-test",
+            image_scan_on_push=True,
+            image_tag_mutability=ecr.TagMutability.IMMUTABLE,
+            max_image_count=10,
+            github_owner="test-owner",
+            github_repository="test-repository",
+            trusted_branch="main",
+            role_name="GitHubActionsECRPublisher",
+            cdk_deploy_role_name="   ",
+            oidc_provider_arn=(
+                "arn:aws:iam::123456789012:"
+                "oidc-provider/token.actions.githubusercontent.com"
+            ),
+        )
+
+
+def test_invalid_bootstrap_qualifier_raises():
+    app = App()
+    stack = Stack(app, "StandaloneStack")
+    provider = iam.OpenIdConnectProvider.from_open_id_connect_provider_arn(
+        stack,
+        "Provider",
+        "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com",
+    )
+
+    with pytest.raises(ValueError, match="bootstrap_qualifier"):
+        GitHubActionsCdkDeploymentRole(
+            stack,
+            "ReusableDeployRole",
+            provider=provider,
+            github_owner="org",
+            github_repository="infra",
+            trusted_branch="main",
+            role_name="CustomBootstrapDeployer",
+            bootstrap_qualifier=" ",
         )
 

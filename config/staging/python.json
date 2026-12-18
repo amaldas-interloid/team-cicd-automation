@@ -7,6 +7,7 @@
     "max_image_count": 10
   },
   "github_actions": {
-    "role_name": "GitHubActionsECRPublisher-staging"
+    "role_name": "GitHubActionsECRPublisher-staging",
+    "cdk_deploy_role_name": "GitHubActionsCDKDeployer-staging"
   }
 }

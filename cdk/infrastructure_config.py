@@ -62,6 +62,7 @@ def load_infrastructure_config(
         "github_repository": github_repository,
         "trusted_branch": trusted_branch,
         "role_name": github_actions_config["role_name"],
+        "cdk_deploy_role_name": github_actions_config["cdk_deploy_role_name"],
     }
 
     return InfrastructureConfig(

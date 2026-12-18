@@ -37,10 +37,11 @@ def test_environment_creates_correct_stack(
         github_owner="test-owner",
         github_repository="test-repository",
         trusted_branch="main",
-        role_name="GitHubActionsECRPublisher",
+        role_name=config["github_actions"]["role_name"],
+        cdk_deploy_role_name=config["github_actions"]["cdk_deploy_role_name"],
         oidc_provider_arn=(
-        "arn:aws:iam::123456789012:"
-        "oidc-provider/token.actions.githubusercontent.com"
+            "arn:aws:iam::123456789012:"
+            "oidc-provider/token.actions.githubusercontent.com"
         ),
     )
 
@@ -52,5 +53,19 @@ def test_environment_creates_correct_stack(
         "AWS::ECR::Repository",
         {
             "RepositoryName": expected_repository,
+        },
+    )
+
+    template.has_resource_properties(
+        "AWS::IAM::Role",
+        {
+            "RoleName": config["github_actions"]["role_name"],
+        },
+    )
+
+    template.has_resource_properties(
+        "AWS::IAM::Role",
+        {
+            "RoleName": config["github_actions"]["cdk_deploy_role_name"],
         },
     )

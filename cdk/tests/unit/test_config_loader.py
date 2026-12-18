@@ -43,6 +43,7 @@ def test_load_valid_config(tmp_path, environment, repository_name):
         },
         "github_actions": {
             "role_name": "GitHubActionsECRPublisher",
+            "cdk_deploy_role_name": f"GitHubActionsCDKDeployer-{environment}",
         },
     }
 
@@ -52,6 +53,10 @@ def test_load_valid_config(tmp_path, environment, repository_name):
 
     assert result["environment"] == environment
     assert result["ecr"]["repository_name"] == repository_name
+    assert (
+        result["github_actions"]["cdk_deploy_role_name"]
+        == f"GitHubActionsCDKDeployer-{environment}"
+    )
 
 
 def test_invalid_environment():
@@ -128,6 +133,49 @@ def test_invalid_ecr_configuration(
     config = {
         "environment": "development",
         "ecr": ecr_config,
+    }
+
+    create_config(tmp_path, "development", config)
+
+    with pytest.raises(ValueError, match=error_message):
+        load_config("development", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error_message"),
+    [
+        ("role_name", "", "github_actions.role_name"),
+        ("role_name", "   ", "github_actions.role_name"),
+        ("role_name", 123, "github_actions.role_name"),
+        ("cdk_deploy_role_name", "", "github_actions.cdk_deploy_role_name"),
+        ("cdk_deploy_role_name", "   ", "github_actions.cdk_deploy_role_name"),
+        ("cdk_deploy_role_name", None, "github_actions.cdk_deploy_role_name"),
+    ],
+)
+def test_invalid_github_actions_configuration(
+    tmp_path,
+    field,
+    value,
+    error_message,
+):
+    github_actions_config = {
+        "role_name": "GitHubActionsECRPublisher",
+        "cdk_deploy_role_name": "GitHubActionsCDKDeployer-development",
+    }
+    if value is None:
+        github_actions_config.pop(field)
+    else:
+        github_actions_config[field] = value
+
+    config = {
+        "environment": "development",
+        "ecr": {
+            "repository_name": "expense-tracker-dev",
+            "image_scan_on_push": True,
+            "image_tag_mutability": "IMMUTABLE",
+            "max_image_count": 10,
+        },
+        "github_actions": github_actions_config,
     }
 
     create_config(tmp_path, "development", config)

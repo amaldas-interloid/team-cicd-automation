@@ -33,6 +33,7 @@ def valid_config(environment="development"):
         },
         "github_actions": {
             "role_name": "GitHubActionsECRPublisher",
+            "cdk_deploy_role_name": f"GitHubActionsCDKDeployer-{environment}",
         },
     }
 
@@ -42,6 +43,10 @@ def test_load_development_config():
 
     assert config["environment"] == "development"
     assert config["ecr"]["repository_name"] == "expense-tracker-dev"
+    assert (
+        config["github_actions"]["cdk_deploy_role_name"]
+        == "GitHubActionsCDKDeployer-development"
+    )
 
 
 def test_load_staging_config():
@@ -49,6 +54,10 @@ def test_load_staging_config():
 
     assert config["environment"] == "staging"
     assert config["ecr"]["repository_name"] == "expense-tracker-staging"
+    assert (
+        config["github_actions"]["cdk_deploy_role_name"]
+        == "GitHubActionsCDKDeployer-staging"
+    )
 
 
 def test_load_production_config():
@@ -56,6 +65,10 @@ def test_load_production_config():
 
     assert config["environment"] == "production"
     assert config["ecr"]["repository_name"] == "expense-tracker-prod"
+    assert (
+        config["github_actions"]["cdk_deploy_role_name"]
+        == "GitHubActionsCDKDeployer-production"
+    )
 
 
 def test_invalid_environment():
@@ -130,6 +143,32 @@ def test_invalid_ecr_configuration(
 
     with pytest.raises(ValueError, match=error_message):
         load_config("development", tmp_path)
+
+
+def test_load_infrastructure_config_includes_cdk_deploy_role_name():
+    from aws_cdk import App
+    from infrastructure_config import load_infrastructure_config
+
+    app = App(
+        context={
+            "environment": "staging",
+            "github-owner": "test-owner",
+            "github-repository": "test-repository",
+            "trusted-branch": "main",
+        }
+    )
+
+    infra_config = load_infrastructure_config(app)
+
+    assert infra_config.environment == "staging"
+    assert (
+        infra_config.stack_properties["role_name"]
+        == "GitHubActionsECRPublisher-staging"
+    )
+    assert (
+        infra_config.stack_properties["cdk_deploy_role_name"]
+        == "GitHubActionsCDKDeployer-staging"
+    )
 
 
 

@@ -103,4 +103,14 @@ def load_config(
             "github_actions.role_name must be a non-empty string"
         )
 
+    cdk_deploy_role_name = github_actions_config.get("cdk_deploy_role_name")
+
+    if (
+        not isinstance(cdk_deploy_role_name, str)
+        or not cdk_deploy_role_name.strip()
+    ):
+        raise ValueError(
+            "github_actions.cdk_deploy_role_name must be a non-empty string"
+        )
+
     return config
