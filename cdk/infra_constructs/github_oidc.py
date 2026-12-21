@@ -143,6 +143,7 @@ class GitHubActionsRole(Construct):
             github_repository=github_repository,
             trusted_branch=trusted_branch,
             role_name=role_name,
+            strict_validation=True,
         )
 
         self.role = iam.Role(

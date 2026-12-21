@@ -60,6 +60,41 @@ def test_github_actions_role_preserves_branch_trust_policy():
     )
 
 
+@pytest.mark.parametrize(
+    ("field_overrides", "expected_error"),
+    [
+        ({"github_owner": "acme*"}, "wildcard"),
+        ({"github_repository": "backend-api?"}, "wildcard"),
+        ({"trusted_branch": "*"}, "wildcard"),
+        ({"trusted_branch": "main*"}, "wildcard"),
+        ({"trusted_branch": "main?"}, "wildcard"),
+        ({"github_owner": " acme"}, "whitespace"),
+        ({"github_repository": "backend-api "}, "whitespace"),
+        ({"trusted_branch": " main "}, "whitespace"),
+        ({"role_name": " GitHubActionsECRPublisher"}, "whitespace"),
+    ],
+)
+def test_github_actions_role_rejects_wildcards_and_padding(
+    field_overrides,
+    expected_error,
+):
+    stack, provider = _create_stack_and_provider()
+    repository = ecr.Repository(stack, "Repo", repository_name="test-repo")
+
+    kwargs = {
+        "provider": provider,
+        "ecr_repository": repository,
+        "github_owner": "acme",
+        "github_repository": "backend-api",
+        "trusted_branch": "main",
+        "role_name": "GitHubActionsECRPublisher",
+    }
+    kwargs.update(field_overrides)
+
+    with pytest.raises(ValueError, match=expected_error):
+        GitHubActionsRole(stack, "EcrPublisher", **kwargs)
+
+
 @pytest.mark.parametrize("explicit_mode", [False, True])
 def test_cdk_deployment_role_branch_trust_mode(explicit_mode: bool):
     stack, provider = _create_stack_and_provider()

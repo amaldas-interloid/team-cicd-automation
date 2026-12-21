@@ -33,6 +33,16 @@ def create_config(config_directory, environment, config):
     ],
 )
 def test_load_valid_config(tmp_path, environment, repository_name):
+    github_actions = {
+        "role_name": "GitHubActionsECRPublisher",
+        "cdk_deploy_role_name": f"GitHubActionsCDKDeployer-{environment}",
+        "cdk_deploy_trust_mode": (
+            "environment" if environment == "production" else "branch"
+        ),
+    }
+    if environment == "production":
+        github_actions["cdk_deploy_trusted_environment"] = "production"
+
     config = {
         "environment": environment,
         "ecr": {
@@ -41,10 +51,7 @@ def test_load_valid_config(tmp_path, environment, repository_name):
             "image_tag_mutability": "IMMUTABLE",
             "max_image_count": 10,
         },
-        "github_actions": {
-            "role_name": "GitHubActionsECRPublisher",
-            "cdk_deploy_role_name": f"GitHubActionsCDKDeployer-{environment}",
-        },
+        "github_actions": github_actions,
     }
 
     create_config(tmp_path, environment, config)
@@ -57,6 +64,15 @@ def test_load_valid_config(tmp_path, environment, repository_name):
         result["github_actions"]["cdk_deploy_role_name"]
         == f"GitHubActionsCDKDeployer-{environment}"
     )
+    assert (
+        result["github_actions"]["cdk_deploy_trust_mode"]
+        == github_actions["cdk_deploy_trust_mode"]
+    )
+    if environment == "production":
+        assert (
+            result["github_actions"]["cdk_deploy_trusted_environment"]
+            == "production"
+        )
 
 
 def test_invalid_environment():
@@ -150,6 +166,40 @@ def test_invalid_ecr_configuration(
         ("cdk_deploy_role_name", "", "github_actions.cdk_deploy_role_name"),
         ("cdk_deploy_role_name", "   ", "github_actions.cdk_deploy_role_name"),
         ("cdk_deploy_role_name", None, "github_actions.cdk_deploy_role_name"),
+        ("cdk_deploy_trust_mode", None, "github_actions.cdk_deploy_trust_mode"),
+        ("cdk_deploy_trust_mode", "", "github_actions.cdk_deploy_trust_mode"),
+        (
+            "cdk_deploy_trust_mode",
+            "   ",
+            "github_actions.cdk_deploy_trust_mode",
+        ),
+        (
+            "cdk_deploy_trust_mode",
+            " branch",
+            "github_actions.cdk_deploy_trust_mode",
+        ),
+        (
+            "cdk_deploy_trust_mode",
+            "environment ",
+            "github_actions.cdk_deploy_trust_mode",
+        ),
+        (
+            "cdk_deploy_trust_mode",
+            "tag",
+            "github_actions.cdk_deploy_trust_mode",
+        ),
+        (
+            "cdk_deploy_trust_mode",
+            "BRANCH",
+            "github_actions.cdk_deploy_trust_mode",
+        ),
+        (
+            "cdk_deploy_trust_mode",
+            "Environment",
+            "github_actions.cdk_deploy_trust_mode",
+        ),
+        ("cdk_deploy_trust_mode", 123, "github_actions.cdk_deploy_trust_mode"),
+        ("cdk_deploy_trust_mode", True, "github_actions.cdk_deploy_trust_mode"),
     ],
 )
 def test_invalid_github_actions_configuration(
@@ -161,6 +211,7 @@ def test_invalid_github_actions_configuration(
     github_actions_config = {
         "role_name": "GitHubActionsECRPublisher",
         "cdk_deploy_role_name": "GitHubActionsCDKDeployer-development",
+        "cdk_deploy_trust_mode": "branch",
     }
     if value is None:
         github_actions_config.pop(field)
@@ -182,3 +233,177 @@ def test_invalid_github_actions_configuration(
 
     with pytest.raises(ValueError, match=error_message):
         load_config("development", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("trusted_environment", "error_message"),
+    [
+        (None, "non-empty string"),
+        ("", "non-empty string"),
+        ("   ", "non-empty string"),
+        (123, "non-empty string"),
+        (True, "non-empty string"),
+        ([], "non-empty string"),
+        (" production", "leading or trailing whitespace"),
+        ("production ", "leading or trailing whitespace"),
+        ("*", "wildcard"),
+        ("prod*", "wildcard"),
+        ("prod?", "wildcard"),
+        ("production*", "wildcard"),
+    ],
+)
+def test_environment_trust_mode_requires_valid_trusted_environment(
+    tmp_path,
+    trusted_environment,
+    error_message,
+):
+    github_actions_config = {
+        "role_name": "GitHubActionsECRPublisher-production",
+        "cdk_deploy_role_name": "GitHubActionsCDKDeployer-production",
+        "cdk_deploy_trust_mode": "environment",
+    }
+    if trusted_environment is not None:
+        github_actions_config["cdk_deploy_trusted_environment"] = (
+            trusted_environment
+        )
+
+    config = {
+        "environment": "production",
+        "ecr": {
+            "repository_name": "expense-tracker-prod",
+            "image_scan_on_push": True,
+            "image_tag_mutability": "IMMUTABLE",
+            "max_image_count": 10,
+        },
+        "github_actions": github_actions_config,
+    }
+
+    create_config(tmp_path, "production", config)
+
+    with pytest.raises(
+        ValueError,
+        match=f"github_actions\\.cdk_deploy_trusted_environment.*{error_message}",
+    ):
+        load_config("production", tmp_path)
+
+
+def test_environment_trust_mode_rejects_explicit_null_trusted_environment(
+    tmp_path,
+):
+    config = {
+        "environment": "production",
+        "ecr": {
+            "repository_name": "expense-tracker-prod",
+            "image_scan_on_push": True,
+            "image_tag_mutability": "IMMUTABLE",
+            "max_image_count": 10,
+        },
+        "github_actions": {
+            "role_name": "GitHubActionsECRPublisher-production",
+            "cdk_deploy_role_name": "GitHubActionsCDKDeployer-production",
+            "cdk_deploy_trust_mode": "environment",
+            "cdk_deploy_trusted_environment": None,
+        },
+    }
+
+    create_config(tmp_path, "production", config)
+
+    with pytest.raises(
+        ValueError,
+        match="github_actions.cdk_deploy_trusted_environment must be a non-empty string",
+    ):
+        load_config("production", tmp_path)
+
+
+@pytest.mark.parametrize(
+    "conflicting_environment",
+    ["production", "", "   ", 123, True, [], None],
+)
+def test_branch_trust_mode_rejects_trusted_environment(
+    tmp_path,
+    conflicting_environment,
+):
+    config = {
+        "environment": "development",
+        "ecr": {
+            "repository_name": "expense-tracker-dev",
+            "image_scan_on_push": True,
+            "image_tag_mutability": "IMMUTABLE",
+            "max_image_count": 10,
+        },
+        "github_actions": {
+            "role_name": "GitHubActionsECRPublisher",
+            "cdk_deploy_role_name": "GitHubActionsCDKDeployer-development",
+            "cdk_deploy_trust_mode": "branch",
+            "cdk_deploy_trusted_environment": conflicting_environment,
+        },
+    }
+
+    create_config(tmp_path, "development", config)
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            "github_actions.cdk_deploy_trusted_environment must not be "
+            "provided when cdk_deploy_trust_mode is 'branch'"
+        ),
+    ):
+        load_config("development", tmp_path)
+
+
+def test_production_rejects_branch_trust_mode(tmp_path):
+    config = {
+        "environment": "production",
+        "ecr": {
+            "repository_name": "expense-tracker-prod",
+            "image_scan_on_push": True,
+            "image_tag_mutability": "IMMUTABLE",
+            "max_image_count": 10,
+        },
+        "github_actions": {
+            "role_name": "GitHubActionsECRPublisher-production",
+            "cdk_deploy_role_name": "GitHubActionsCDKDeployer-production",
+            "cdk_deploy_trust_mode": "branch",
+        },
+    }
+
+    create_config(tmp_path, "production", config)
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            "github_actions.cdk_deploy_trust_mode must be 'environment' "
+            "for production"
+        ),
+    ):
+        load_config("production", tmp_path)
+
+
+@pytest.mark.parametrize("environment", ["development", "staging"])
+def test_non_production_rejects_environment_trust_mode(tmp_path, environment):
+    config = {
+        "environment": environment,
+        "ecr": {
+            "repository_name": f"expense-tracker-{environment}",
+            "image_scan_on_push": True,
+            "image_tag_mutability": "IMMUTABLE",
+            "max_image_count": 10,
+        },
+        "github_actions": {
+            "role_name": f"GitHubActionsECRPublisher-{environment}",
+            "cdk_deploy_role_name": f"GitHubActionsCDKDeployer-{environment}",
+            "cdk_deploy_trust_mode": "environment",
+            "cdk_deploy_trusted_environment": environment,
+        },
+    }
+
+    create_config(tmp_path, environment, config)
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            "github_actions.cdk_deploy_trust_mode must be 'branch' "
+            f"for {environment}"
+        ),
+    ):
+        load_config(environment, tmp_path)

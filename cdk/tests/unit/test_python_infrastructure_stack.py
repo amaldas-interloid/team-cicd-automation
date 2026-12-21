@@ -19,6 +19,8 @@ def create_template(
     trusted_branch="main",
     role_name="GitHubActionsECRPublisher",
     cdk_deploy_role_name="GitHubActionsCDKDeployer",
+    cdk_deploy_trust_mode="branch",
+    cdk_deploy_trusted_environment=None,
     env=None,
 ):
     app = App()
@@ -35,6 +37,8 @@ def create_template(
         trusted_branch=trusted_branch,
         role_name=role_name,
         cdk_deploy_role_name=cdk_deploy_role_name,
+        cdk_deploy_trust_mode=cdk_deploy_trust_mode,
+        cdk_deploy_trusted_environment=cdk_deploy_trusted_environment,
         oidc_provider_arn=(
             "arn:aws:iam::123456789012:"
             "oidc-provider/token.actions.githubusercontent.com"
@@ -498,6 +502,7 @@ def test_invalid_oidc_provider_arn_raises():
             github_repository="test-repository",
             trusted_branch="main",
             role_name="GitHubActionsECRPublisher",
+            cdk_deploy_trust_mode="branch",
             oidc_provider_arn="   ",
         )
 
@@ -517,6 +522,7 @@ def test_invalid_github_role_inputs_raise():
             github_repository="test-repository",
             trusted_branch="main",
             role_name="GitHubActionsECRPublisher",
+            cdk_deploy_trust_mode="branch",
             oidc_provider_arn=(
                 "arn:aws:iam::123456789012:"
                 "oidc-provider/token.actions.githubusercontent.com"
@@ -540,6 +546,7 @@ def test_invalid_cdk_deploy_role_name_raises():
             trusted_branch="main",
             role_name="GitHubActionsECRPublisher",
             cdk_deploy_role_name="   ",
+            cdk_deploy_trust_mode="branch",
             oidc_provider_arn=(
                 "arn:aws:iam::123456789012:"
                 "oidc-provider/token.actions.githubusercontent.com"
@@ -566,5 +573,171 @@ def test_invalid_bootstrap_qualifier_raises():
             trusted_branch="main",
             role_name="CustomBootstrapDeployer",
             bootstrap_qualifier=" ",
+        )
+
+
+def test_stack_environment_trust_mode_keeps_ecr_role_branch_based():
+    template = create_template(
+        github_owner="OWNER",
+        github_repository="REPOSITORY",
+        trusted_branch="main",
+        cdk_deploy_trust_mode="environment",
+        cdk_deploy_trusted_environment="production",
+    )
+
+    _, ecr_role = _find_role_by_name(template, "GitHubActionsECRPublisher")
+    _, deploy_role = _find_role_by_name(template, "GitHubActionsCDKDeployer")
+
+    ecr_conditions = ecr_role["Properties"]["AssumeRolePolicyDocument"][
+        "Statement"
+    ][0]["Condition"]
+    assert (
+        ecr_conditions["StringEquals"][
+            "token.actions.githubusercontent.com:aud"
+        ]
+        == "sts.amazonaws.com"
+    )
+    assert (
+        ecr_conditions["StringLike"]["token.actions.githubusercontent.com:sub"]
+        == "repo:OWNER/REPOSITORY:ref:refs/heads/main"
+    )
+
+    deploy_conditions = deploy_role["Properties"]["AssumeRolePolicyDocument"][
+        "Statement"
+    ][0]["Condition"]
+    assert (
+        deploy_conditions["StringEquals"][
+            "token.actions.githubusercontent.com:aud"
+        ]
+        == "sts.amazonaws.com"
+    )
+    assert (
+        deploy_conditions["StringLike"][
+            "token.actions.githubusercontent.com:sub"
+        ]
+        == "repo:OWNER/REPOSITORY:environment:production"
+    )
+
+
+def test_stack_passes_expected_trust_kwargs_to_deploy_role(monkeypatch):
+    from unittest.mock import MagicMock
+
+    import stacks.python_infrastructure_stack as stack_module
+
+    recorded_kwargs = []
+    real_cls = stack_module.GitHubActionsCdkDeploymentRole
+
+    def spy_constructor(scope, construct_id, **kwargs):
+        recorded_kwargs.append(kwargs)
+        return real_cls(scope, construct_id, **kwargs)
+
+    monkeypatch.setattr(
+        stack_module,
+        "GitHubActionsCdkDeploymentRole",
+        MagicMock(side_effect=spy_constructor),
+    )
+
+    create_template(
+        trusted_branch="main",
+        cdk_deploy_trust_mode="branch",
+    )
+    create_template(
+        trusted_branch="main",
+        cdk_deploy_trust_mode="environment",
+        cdk_deploy_trusted_environment="production",
+    )
+
+    branch_call, env_call = recorded_kwargs
+    assert branch_call["trust_mode"] == "branch"
+    assert branch_call["trusted_branch"] == "main"
+    assert "trusted_environment" not in branch_call
+
+    assert env_call["trust_mode"] == "environment"
+    assert env_call["trusted_branch"] is None
+    assert env_call["trusted_environment"] == "production"
+
+
+@pytest.mark.parametrize(
+    "invalid_mode",
+    ["", "   ", "tag", "BRANCH", "Environment", 123, None],
+)
+def test_stack_rejects_invalid_cdk_deploy_trust_mode(invalid_mode):
+    with pytest.raises(ValueError, match="Invalid cdk_deploy_trust_mode"):
+        create_template(cdk_deploy_trust_mode=invalid_mode)
+
+
+@pytest.mark.parametrize("conflicting_env", ["production", "", "   "])
+def test_stack_rejects_trusted_environment_in_branch_mode(conflicting_env):
+    with pytest.raises(
+        ValueError,
+        match=(
+            "cdk_deploy_trusted_environment must not be provided when "
+            "cdk_deploy_trust_mode is 'branch'"
+        ),
+    ):
+        create_template(
+            cdk_deploy_trust_mode="branch",
+            cdk_deploy_trusted_environment=conflicting_env,
+        )
+
+
+@pytest.mark.parametrize("missing_env", [None, "", "   ", 123])
+def test_stack_rejects_missing_or_invalid_trusted_environment_in_env_mode(
+    missing_env,
+):
+    with pytest.raises(ValueError, match="trusted_environment"):
+        create_template(
+            cdk_deploy_trust_mode="environment",
+            cdk_deploy_trusted_environment=missing_env,
+        )
+
+
+def test_stack_requires_explicit_cdk_deploy_trust_mode():
+    app = App()
+
+    with pytest.raises(TypeError, match="cdk_deploy_trust_mode"):
+        PythonInfrastructureStack(
+            app,
+            "TestPythonInfrastructureStack",
+            repository_name="expense-tracker-test",
+            image_scan_on_push=True,
+            image_tag_mutability=ecr.TagMutability.IMMUTABLE,
+            max_image_count=10,
+            github_owner="test-owner",
+            github_repository="test-repository",
+            trusted_branch="main",
+            role_name="GitHubActionsECRPublisher",
+            oidc_provider_arn=(
+                "arn:aws:iam::123456789012:"
+                "oidc-provider/token.actions.githubusercontent.com"
+            ),
+        )
+
+
+@pytest.mark.parametrize(
+    ("trusted_branch", "expected_error"),
+    [
+        ("*", "wildcard"),
+        ("main*", "wildcard"),
+        ("main?", "wildcard"),
+        (" main", "whitespace"),
+        ("main ", "whitespace"),
+        (" main ", "whitespace"),
+    ],
+)
+def test_production_env_mode_rejects_wildcard_or_padded_trusted_branch(
+    trusted_branch,
+    expected_error,
+):
+    with pytest.raises(ValueError, match=expected_error):
+        create_template(
+            repository_name="expense-tracker-prod",
+            github_owner="OWNER",
+            github_repository="REPOSITORY",
+            trusted_branch=trusted_branch,
+            role_name="GitHubActionsECRPublisher-production",
+            cdk_deploy_role_name="GitHubActionsCDKDeployer-production",
+            cdk_deploy_trust_mode="environment",
+            cdk_deploy_trusted_environment="production",
         )
 

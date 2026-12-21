@@ -14,6 +14,13 @@ ALLOWED_TAG_MUTABILITY = {
     "MUTABLE",
 }
 
+TRUST_MODE_BRANCH = "branch"
+TRUST_MODE_ENVIRONMENT = "environment"
+ALLOWED_TRUST_MODES = {
+    TRUST_MODE_BRANCH,
+    TRUST_MODE_ENVIRONMENT,
+}
+
 
 def load_config(
     environment: str,
@@ -111,6 +118,73 @@ def load_config(
     ):
         raise ValueError(
             "github_actions.cdk_deploy_role_name must be a non-empty string"
+        )
+
+    cdk_deploy_trust_mode = github_actions_config.get("cdk_deploy_trust_mode")
+
+    if (
+        not isinstance(cdk_deploy_trust_mode, str)
+        or cdk_deploy_trust_mode not in ALLOWED_TRUST_MODES
+    ):
+        raise ValueError(
+            "github_actions.cdk_deploy_trust_mode must be either "
+            "'branch' or 'environment'"
+        )
+
+    if (
+        environment == "production"
+        and cdk_deploy_trust_mode != TRUST_MODE_ENVIRONMENT
+    ):
+        raise ValueError(
+            "github_actions.cdk_deploy_trust_mode must be 'environment' "
+            "for production"
+        )
+
+    if (
+        environment in {"development", "staging"}
+        and cdk_deploy_trust_mode != TRUST_MODE_BRANCH
+    ):
+        raise ValueError(
+            "github_actions.cdk_deploy_trust_mode must be 'branch' "
+            f"for {environment}"
+        )
+
+    has_trusted_environment = (
+        "cdk_deploy_trusted_environment" in github_actions_config
+    )
+    cdk_deploy_trusted_environment = github_actions_config.get(
+        "cdk_deploy_trusted_environment"
+    )
+
+    if cdk_deploy_trust_mode == TRUST_MODE_ENVIRONMENT:
+        if (
+            not isinstance(cdk_deploy_trusted_environment, str)
+            or not cdk_deploy_trusted_environment.strip()
+        ):
+            raise ValueError(
+                "github_actions.cdk_deploy_trusted_environment must be a "
+                "non-empty string when cdk_deploy_trust_mode is 'environment'"
+            )
+        if (
+            cdk_deploy_trusted_environment
+            != cdk_deploy_trusted_environment.strip()
+        ):
+            raise ValueError(
+                "github_actions.cdk_deploy_trusted_environment must not have "
+                "leading or trailing whitespace"
+            )
+        if (
+            "*" in cdk_deploy_trusted_environment
+            or "?" in cdk_deploy_trusted_environment
+        ):
+            raise ValueError(
+                "github_actions.cdk_deploy_trusted_environment must not "
+                "contain wildcard characters ('*' or '?')"
+            )
+    elif has_trusted_environment:
+        raise ValueError(
+            "github_actions.cdk_deploy_trusted_environment must not be "
+            "provided when cdk_deploy_trust_mode is 'branch'"
         )
 
     return config

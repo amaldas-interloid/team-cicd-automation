@@ -63,6 +63,12 @@ def load_infrastructure_config(
         "trusted_branch": trusted_branch,
         "role_name": github_actions_config["role_name"],
         "cdk_deploy_role_name": github_actions_config["cdk_deploy_role_name"],
+        "cdk_deploy_trust_mode": github_actions_config[
+            "cdk_deploy_trust_mode"
+        ],
+        "cdk_deploy_trusted_environment": github_actions_config.get(
+            "cdk_deploy_trusted_environment"
+        ),
     }
 
     return InfrastructureConfig(

@@ -8,6 +8,7 @@
   },
   "github_actions": {
     "role_name": "GitHubActionsECRPublisher-staging",
-    "cdk_deploy_role_name": "GitHubActionsCDKDeployer-staging"
+    "cdk_deploy_role_name": "GitHubActionsCDKDeployer-staging",
+    "cdk_deploy_trust_mode": "branch"
   }
 }

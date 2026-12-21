@@ -3,6 +3,8 @@ from constructs import Construct
 
 from infra_constructs.ecr import EcrRepository
 from infra_constructs.github_oidc import (
+    ALLOWED_TRUST_MODES,
+    TRUST_MODE_BRANCH,
     GitHubActionsCdkDeploymentRole,
     GitHubActionsRole,
 )
@@ -25,6 +27,8 @@ class PythonInfrastructureStack(Stack):
         trusted_branch: str,
         role_name: str,
         cdk_deploy_role_name: str = "GitHubActionsCDKDeployer",
+        cdk_deploy_trust_mode: str,
+        cdk_deploy_trusted_environment: str | None = None,
         oidc_provider_arn: str,
         **kwargs,
     ) -> None:
@@ -63,14 +67,41 @@ class PythonInfrastructureStack(Stack):
             role_name=role_name,
         )
 
+        if (
+            not isinstance(cdk_deploy_trust_mode, str)
+            or cdk_deploy_trust_mode not in ALLOWED_TRUST_MODES
+        ):
+            raise ValueError(
+                f"Invalid cdk_deploy_trust_mode: {cdk_deploy_trust_mode!r}. "
+                "Allowed trust modes: "
+                f"{', '.join(sorted(ALLOWED_TRUST_MODES))}"
+            )
+
+        cdk_deploy_role_kwargs = {
+            "provider": self.oidc_provider,
+            "github_owner": github_owner,
+            "github_repository": github_repository,
+            "role_name": cdk_deploy_role_name,
+            "trust_mode": cdk_deploy_trust_mode,
+        }
+
+        if cdk_deploy_trust_mode == TRUST_MODE_BRANCH:
+            if cdk_deploy_trusted_environment is not None:
+                raise ValueError(
+                    "cdk_deploy_trusted_environment must not be provided "
+                    "when cdk_deploy_trust_mode is 'branch'"
+                )
+            cdk_deploy_role_kwargs["trusted_branch"] = trusted_branch
+        else:
+            cdk_deploy_role_kwargs["trusted_branch"] = None
+            cdk_deploy_role_kwargs["trusted_environment"] = (
+                cdk_deploy_trusted_environment
+            )
+
         self.github_actions_cdk_deploy_role = GitHubActionsCdkDeploymentRole(
             self,
             "GitHubActionsCdkDeploymentRole",
-            provider=self.oidc_provider,
-            github_owner=github_owner,
-            github_repository=github_repository,
-            trusted_branch=trusted_branch,
-            role_name=cdk_deploy_role_name,
+            **cdk_deploy_role_kwargs,
         )
 
         CfnOutput(

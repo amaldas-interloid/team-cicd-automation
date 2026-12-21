@@ -23,6 +23,16 @@ def create_config(tmp_path, environment, config):
 
 
 def valid_config(environment="development"):
+    github_actions = {
+        "role_name": "GitHubActionsECRPublisher",
+        "cdk_deploy_role_name": f"GitHubActionsCDKDeployer-{environment}",
+        "cdk_deploy_trust_mode": (
+            "environment" if environment == "production" else "branch"
+        ),
+    }
+    if environment == "production":
+        github_actions["cdk_deploy_trusted_environment"] = "production"
+
     return {
         "environment": environment,
         "ecr": {
@@ -31,10 +41,7 @@ def valid_config(environment="development"):
             "image_tag_mutability": "IMMUTABLE",
             "max_image_count": 10,
         },
-        "github_actions": {
-            "role_name": "GitHubActionsECRPublisher",
-            "cdk_deploy_role_name": f"GitHubActionsCDKDeployer-{environment}",
-        },
+        "github_actions": github_actions,
     }
 
 
@@ -47,6 +54,8 @@ def test_load_development_config():
         config["github_actions"]["cdk_deploy_role_name"]
         == "GitHubActionsCDKDeployer-development"
     )
+    assert config["github_actions"]["cdk_deploy_trust_mode"] == "branch"
+    assert "cdk_deploy_trusted_environment" not in config["github_actions"]
 
 
 def test_load_staging_config():
@@ -58,6 +67,8 @@ def test_load_staging_config():
         config["github_actions"]["cdk_deploy_role_name"]
         == "GitHubActionsCDKDeployer-staging"
     )
+    assert config["github_actions"]["cdk_deploy_trust_mode"] == "branch"
+    assert "cdk_deploy_trusted_environment" not in config["github_actions"]
 
 
 def test_load_production_config():
@@ -68,6 +79,11 @@ def test_load_production_config():
     assert (
         config["github_actions"]["cdk_deploy_role_name"]
         == "GitHubActionsCDKDeployer-production"
+    )
+    assert config["github_actions"]["cdk_deploy_trust_mode"] == "environment"
+    assert (
+        config["github_actions"]["cdk_deploy_trusted_environment"]
+        == "production"
     )
 
 
@@ -169,6 +185,64 @@ def test_load_infrastructure_config_includes_cdk_deploy_role_name():
         infra_config.stack_properties["cdk_deploy_role_name"]
         == "GitHubActionsCDKDeployer-staging"
     )
+    assert infra_config.stack_properties["cdk_deploy_trust_mode"] == "branch"
+    assert (
+        infra_config.stack_properties["cdk_deploy_trusted_environment"] is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected_mode", "expected_trusted_env"),
+    [
+        ("development", "branch", None),
+        ("staging", "branch", None),
+        ("production", "environment", "production"),
+    ],
+)
+def test_load_infrastructure_config_maps_deploy_trust_settings(
+    environment,
+    expected_mode,
+    expected_trusted_env,
+):
+    from aws_cdk import App
+    from infrastructure_config import load_infrastructure_config
+
+    app = App(
+        context={
+            "environment": environment,
+            "github-owner": "test-owner",
+            "github-repository": "test-repository",
+            "trusted-branch": "main",
+        }
+    )
+
+    infra_config = load_infrastructure_config(app)
+
+    assert infra_config.stack_properties["trusted_branch"] == "main"
+    assert (
+        infra_config.stack_properties["cdk_deploy_trust_mode"]
+        == expected_mode
+    )
+    assert (
+        infra_config.stack_properties["cdk_deploy_trusted_environment"]
+        == expected_trusted_env
+    )
+
+
+def test_load_infrastructure_config_requires_trusted_branch_for_production():
+    from aws_cdk import App
+    from infrastructure_config import load_infrastructure_config
+
+    app = App(
+        context={
+            "environment": "production",
+            "github-owner": "test-owner",
+            "github-repository": "test-repository",
+        }
+    )
+
+    with pytest.raises(ValueError, match="trusted-branch"):
+        load_infrastructure_config(app)
 
 
 
