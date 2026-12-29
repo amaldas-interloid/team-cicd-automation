@@ -69,6 +69,7 @@ def load_infrastructure_config(
         "cdk_deploy_trusted_environment": github_actions_config.get(
             "cdk_deploy_trusted_environment"
         ),
+        "bootstrap_qualifier": config["bootstrap_qualifier"],
     }
 
     return InfrastructureConfig(

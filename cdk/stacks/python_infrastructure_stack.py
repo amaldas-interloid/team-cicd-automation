@@ -1,6 +1,13 @@
-from aws_cdk import CfnOutput, Stack, aws_ecr as ecr, aws_iam as iam
+from aws_cdk import (
+    CfnOutput,
+    DefaultStackSynthesizer,
+    Stack,
+    aws_ecr as ecr,
+    aws_iam as iam,
+)
 from constructs import Construct
 
+from config_loader import validate_bootstrap_qualifier
 from infra_constructs.ecr import EcrRepository
 from infra_constructs.github_oidc import (
     ALLOWED_TRUST_MODES,
@@ -29,10 +36,23 @@ class PythonInfrastructureStack(Stack):
         cdk_deploy_role_name: str = "GitHubActionsCDKDeployer",
         cdk_deploy_trust_mode: str,
         cdk_deploy_trusted_environment: str | None = None,
+        bootstrap_qualifier: str = DefaultStackSynthesizer.DEFAULT_QUALIFIER,
         oidc_provider_arn: str,
         **kwargs,
     ) -> None:
-        super().__init__(scope, construct_id, **kwargs)
+        validate_bootstrap_qualifier(bootstrap_qualifier)
+        if "synthesizer" in kwargs:
+            raise ValueError(
+                "synthesizer must not be provided directly; configure "
+                "bootstrap_qualifier instead"
+            )
+
+        super().__init__(
+            scope,
+            construct_id,
+            synthesizer=DefaultStackSynthesizer(qualifier=bootstrap_qualifier),
+            **kwargs,
+        )
 
         if not isinstance(oidc_provider_arn, str) or not oidc_provider_arn.strip():
             raise ValueError("oidc_provider_arn must be a non-empty string")
@@ -83,6 +103,7 @@ class PythonInfrastructureStack(Stack):
             "github_repository": github_repository,
             "role_name": cdk_deploy_role_name,
             "trust_mode": cdk_deploy_trust_mode,
+            "bootstrap_qualifier": bootstrap_qualifier,
         }
 
         if cdk_deploy_trust_mode == TRUST_MODE_BRANCH:

@@ -1,7 +1,14 @@
 import json
 
 import pytest
-from aws_cdk import App, Environment, Stack, aws_ecr as ecr, aws_iam as iam
+from aws_cdk import (
+    App,
+    DefaultStackSynthesizer,
+    Environment,
+    Stack,
+    aws_ecr as ecr,
+    aws_iam as iam,
+)
 from aws_cdk.assertions import Match, Template
 
 from infra_constructs.github_oidc import GitHubActionsCdkDeploymentRole
@@ -21,9 +28,14 @@ def create_template(
     cdk_deploy_role_name="GitHubActionsCDKDeployer",
     cdk_deploy_trust_mode="branch",
     cdk_deploy_trusted_environment=None,
+    bootstrap_qualifier=None,
     env=None,
 ):
     app = App()
+
+    stack_kwargs = {}
+    if bootstrap_qualifier is not None:
+        stack_kwargs["bootstrap_qualifier"] = bootstrap_qualifier
 
     stack = PythonInfrastructureStack(
         app,
@@ -44,6 +56,7 @@ def create_template(
             "oidc-provider/token.actions.githubusercontent.com"
         ),
         env=env,
+        **stack_kwargs,
     )
 
     return Template.from_stack(stack)
@@ -740,4 +753,139 @@ def test_production_env_mode_rejects_wildcard_or_padded_trusted_branch(
             cdk_deploy_trust_mode="environment",
             cdk_deploy_trusted_environment="production",
         )
+
+
+def test_stack_rejects_direct_synthesizer_override():
+    app = App()
+
+    with pytest.raises(ValueError, match="synthesizer"):
+        PythonInfrastructureStack(
+            app,
+            "TestPythonInfrastructureStack",
+            repository_name="expense-tracker-test",
+            image_scan_on_push=True,
+            image_tag_mutability=ecr.TagMutability.IMMUTABLE,
+            max_image_count=10,
+            github_owner="test-owner",
+            github_repository="test-repository",
+            trusted_branch="main",
+            role_name="GitHubActionsECRPublisher",
+            cdk_deploy_trust_mode="branch",
+            bootstrap_qualifier="devh659fds",
+            synthesizer=DefaultStackSynthesizer(qualifier="stgh659fds"),
+            oidc_provider_arn=(
+                "arn:aws:iam::123456789012:"
+                "oidc-provider/token.actions.githubusercontent.com"
+            ),
+        )
+
+
+@pytest.mark.parametrize(
+    "invalid_qualifier",
+    ["", " ", "DEVH659FDS", "dev-659fds", "dev*", "devh659fds1"],
+)
+def test_stack_rejects_invalid_bootstrap_qualifier(invalid_qualifier):
+    with pytest.raises(ValueError, match="bootstrap_qualifier"):
+        create_template(bootstrap_qualifier=invalid_qualifier)
+
+
+def test_stack_synthesizer_and_deploy_role_share_custom_qualifier():
+    app = App()
+    stack = PythonInfrastructureStack(
+        app,
+        "TestPythonInfrastructureStack",
+        repository_name="expense-tracker-dev",
+        image_scan_on_push=True,
+        image_tag_mutability=ecr.TagMutability.IMMUTABLE,
+        max_image_count=10,
+        github_owner="test-owner",
+        github_repository="test-repository",
+        trusted_branch="main",
+        role_name="GitHubActionsECRPublisher",
+        cdk_deploy_role_name="GitHubActionsCDKDeployer-development",
+        cdk_deploy_trust_mode="branch",
+        bootstrap_qualifier="devh659fds",
+        oidc_provider_arn=(
+            "arn:aws:iam::123456789012:"
+            "oidc-provider/token.actions.githubusercontent.com"
+        ),
+        env=Environment(account="123456789012", region="us-east-1"),
+    )
+
+    cloud_assembly = app.synth()
+    template = Template.from_stack(stack)
+    template_dict = template.to_json()
+
+    assert (
+        template_dict["Parameters"]["BootstrapVersion"]["Default"]
+        == "/cdk-bootstrap/devh659fds/version"
+    )
+
+    artifact = cloud_assembly.get_stack_artifact(
+        "TestPythonInfrastructureStack"
+    )
+    env_props = artifact.manifest.properties
+    assert (
+        env_props.assume_role_arn
+        == "arn:${AWS::Partition}:iam::123456789012:role/"
+        "cdk-devh659fds-deploy-role-123456789012-us-east-1"
+    )
+    assert (
+        env_props.cloud_formation_execution_role_arn
+        == "arn:${AWS::Partition}:iam::123456789012:role/"
+        "cdk-devh659fds-cfn-exec-role-123456789012-us-east-1"
+    )
+    assert (
+        env_props.lookup_role.arn
+        == "arn:${AWS::Partition}:iam::123456789012:role/"
+        "cdk-devh659fds-lookup-role-123456789012-us-east-1"
+    )
+    assert env_props.stack_template_asset_object_url.startswith(
+        "s3://cdk-devh659fds-assets-123456789012-us-east-1/"
+    )
+
+    assets_file = (
+        cloud_assembly.directory
+        + "/TestPythonInfrastructureStack.assets.json"
+    )
+    with open(assets_file, encoding="utf-8") as handle:
+        assets_manifest = json.load(handle)
+
+    destinations = [
+        dest
+        for file_asset in assets_manifest["files"].values()
+        for dest in file_asset["destinations"].values()
+    ]
+    assert destinations
+    for destination in destinations:
+        assert (
+            destination["bucketName"]
+            == "cdk-devh659fds-assets-123456789012-us-east-1"
+        )
+        assert (
+            destination["assumeRoleArn"]
+            == "arn:${AWS::Partition}:iam::123456789012:role/"
+            "cdk-devh659fds-file-publishing-role-123456789012-us-east-1"
+        )
+
+    _, deploy_role = _find_role_by_name(
+        template, "GitHubActionsCDKDeployer-development"
+    )
+    statements = deploy_role["Properties"]["Policies"][0]["PolicyDocument"][
+        "Statement"
+    ]
+    assume_stmt = next(
+        s for s in statements if s["Sid"] == "AssumeCdkBootstrapRoles"
+    )
+    assert {
+        _resolve_partition_join(resource)
+        for resource in assume_stmt["Resource"]
+    } == {
+        "arn:${AWS::Partition}:iam::123456789012:role/"
+        "cdk-devh659fds-deploy-role-123456789012-us-east-1",
+        "arn:${AWS::Partition}:iam::123456789012:role/"
+        "cdk-devh659fds-file-publishing-role-123456789012-us-east-1",
+        "arn:${AWS::Partition}:iam::123456789012:role/"
+        "cdk-devh659fds-lookup-role-123456789012-us-east-1",
+    }
 

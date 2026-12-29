@@ -298,3 +298,45 @@ def test_cdk_deployment_role_rejects_wildcards_and_padding(
 
     with pytest.raises(ValueError, match=expected_error):
         GitHubActionsCdkDeploymentRole(stack, "DeployRole", **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("invalid_qualifier", "expected_error"),
+    [
+        (None, "non-empty string"),
+        ("", "non-empty string"),
+        ("   ", "non-empty string"),
+        (123, "non-empty string"),
+        (" devh659fds", "whitespace"),
+        ("devh659fds ", "whitespace"),
+        ("devh659fds\n", "whitespace"),
+        ("dev h659", "whitespace"),
+        ("*", "wildcard"),
+        ("dev*", "wildcard"),
+        ("dev?", "wildcard"),
+        ("devh659fds1", "at most 10 characters"),
+        ("DEVH659FDS", "lowercase alphanumeric"),
+        ("dev-659fds", "lowercase alphanumeric"),
+        ("dev_659fds", "lowercase alphanumeric"),
+    ],
+)
+def test_cdk_deployment_role_rejects_invalid_bootstrap_qualifier(
+    invalid_qualifier,
+    expected_error,
+):
+    stack, provider = _create_stack_and_provider()
+
+    with pytest.raises(
+        ValueError,
+        match=f"bootstrap_qualifier.*{expected_error}",
+    ):
+        GitHubActionsCdkDeploymentRole(
+            stack,
+            "DeployRole",
+            provider=provider,
+            github_owner="acme",
+            github_repository="infra",
+            trusted_branch="main",
+            role_name="GitHubActionsCDKDeployer",
+            bootstrap_qualifier=invalid_qualifier,
+        )

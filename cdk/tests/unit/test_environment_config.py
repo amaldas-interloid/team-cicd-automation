@@ -35,6 +35,7 @@ def valid_config(environment="development"):
 
     return {
         "environment": environment,
+        "bootstrap_qualifier": "devh659fds",
         "ecr": {
             "repository_name": "expense-tracker-dev",
             "image_scan_on_push": True,
@@ -49,6 +50,7 @@ def test_load_development_config():
     config = load_config("development")
 
     assert config["environment"] == "development"
+    assert config["bootstrap_qualifier"] == "devh659fds"
     assert config["ecr"]["repository_name"] == "expense-tracker-dev"
     assert (
         config["github_actions"]["cdk_deploy_role_name"]
@@ -62,6 +64,7 @@ def test_load_staging_config():
     config = load_config("staging")
 
     assert config["environment"] == "staging"
+    assert config["bootstrap_qualifier"] == "stgh659fds"
     assert config["ecr"]["repository_name"] == "expense-tracker-staging"
     assert (
         config["github_actions"]["cdk_deploy_role_name"]
@@ -75,6 +78,7 @@ def test_load_production_config():
     config = load_config("production")
 
     assert config["environment"] == "production"
+    assert config["bootstrap_qualifier"] == "prdh659fds"
     assert config["ecr"]["repository_name"] == "expense-tracker-prod"
     assert (
         config["github_actions"]["cdk_deploy_role_name"]
@@ -85,6 +89,14 @@ def test_load_production_config():
         config["github_actions"]["cdk_deploy_trusted_environment"]
         == "production"
     )
+
+
+def test_environment_bootstrap_qualifiers_are_distinct():
+    qualifiers = [
+        load_config(environment)["bootstrap_qualifier"]
+        for environment in ("development", "staging", "production")
+    ]
+    assert len(set(qualifiers)) == 3
 
 
 def test_invalid_environment():
@@ -125,7 +137,10 @@ def test_environment_mismatch(tmp_path):
 
 
 def test_missing_ecr_configuration(tmp_path):
-    config = {"environment": "development"}
+    config = {
+        "environment": "development",
+        "bootstrap_qualifier": "devh659fds",
+    }
 
     create_config(tmp_path, "development", config)
 
@@ -185,6 +200,9 @@ def test_load_infrastructure_config_includes_cdk_deploy_role_name():
         infra_config.stack_properties["cdk_deploy_role_name"]
         == "GitHubActionsCDKDeployer-staging"
     )
+    assert (
+        infra_config.stack_properties["bootstrap_qualifier"] == "stgh659fds"
+    )
     assert infra_config.stack_properties["cdk_deploy_trust_mode"] == "branch"
     assert (
         infra_config.stack_properties["cdk_deploy_trusted_environment"] is None
@@ -192,15 +210,21 @@ def test_load_infrastructure_config_includes_cdk_deploy_role_name():
 
 
 @pytest.mark.parametrize(
-    ("environment", "expected_mode", "expected_trusted_env"),
+    (
+        "environment",
+        "expected_qualifier",
+        "expected_mode",
+        "expected_trusted_env",
+    ),
     [
-        ("development", "branch", None),
-        ("staging", "branch", None),
-        ("production", "environment", "production"),
+        ("development", "devh659fds", "branch", None),
+        ("staging", "stgh659fds", "branch", None),
+        ("production", "prdh659fds", "environment", "production"),
     ],
 )
 def test_load_infrastructure_config_maps_deploy_trust_settings(
     environment,
+    expected_qualifier,
     expected_mode,
     expected_trusted_env,
 ):
@@ -219,6 +243,10 @@ def test_load_infrastructure_config_maps_deploy_trust_settings(
     infra_config = load_infrastructure_config(app)
 
     assert infra_config.stack_properties["trusted_branch"] == "main"
+    assert (
+        infra_config.stack_properties["bootstrap_qualifier"]
+        == expected_qualifier
+    )
     assert (
         infra_config.stack_properties["cdk_deploy_trust_mode"]
         == expected_mode

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from config_loader import load_config
+from config_loader import load_config, validate_bootstrap_qualifier
 
 
 def create_config(config_directory, environment, config):
@@ -25,14 +25,19 @@ def create_config(config_directory, environment, config):
 
 
 @pytest.mark.parametrize(
-    ("environment", "repository_name"),
+    ("environment", "repository_name", "bootstrap_qualifier"),
     [
-        ("development", "expense-tracker-dev"),
-        ("staging", "expense-tracker-staging"),
-        ("production", "expense-tracker-prod"),
+        ("development", "expense-tracker-dev", "devh659fds"),
+        ("staging", "expense-tracker-staging", "stgh659fds"),
+        ("production", "expense-tracker-prod", "prdh659fds"),
     ],
 )
-def test_load_valid_config(tmp_path, environment, repository_name):
+def test_load_valid_config(
+    tmp_path,
+    environment,
+    repository_name,
+    bootstrap_qualifier,
+):
     github_actions = {
         "role_name": "GitHubActionsECRPublisher",
         "cdk_deploy_role_name": f"GitHubActionsCDKDeployer-{environment}",
@@ -45,6 +50,7 @@ def test_load_valid_config(tmp_path, environment, repository_name):
 
     config = {
         "environment": environment,
+        "bootstrap_qualifier": bootstrap_qualifier,
         "ecr": {
             "repository_name": repository_name,
             "image_scan_on_push": True,
@@ -59,6 +65,7 @@ def test_load_valid_config(tmp_path, environment, repository_name):
     result = load_config(environment, tmp_path)
 
     assert result["environment"] == environment
+    assert result["bootstrap_qualifier"] == bootstrap_qualifier
     assert result["ecr"]["repository_name"] == repository_name
     assert (
         result["github_actions"]["cdk_deploy_role_name"]
@@ -109,7 +116,10 @@ def test_environment_mismatch(tmp_path):
 
 
 def test_missing_ecr_configuration(tmp_path):
-    config = {"environment": "development"}
+    config = {
+        "environment": "development",
+        "bootstrap_qualifier": "devh659fds",
+    }
 
     create_config(tmp_path, "development", config)
 
@@ -148,6 +158,7 @@ def test_invalid_ecr_configuration(
 
     config = {
         "environment": "development",
+        "bootstrap_qualifier": "devh659fds",
         "ecr": ecr_config,
     }
 
@@ -220,6 +231,7 @@ def test_invalid_github_actions_configuration(
 
     config = {
         "environment": "development",
+        "bootstrap_qualifier": "devh659fds",
         "ecr": {
             "repository_name": "expense-tracker-dev",
             "image_scan_on_push": True,
@@ -269,6 +281,7 @@ def test_environment_trust_mode_requires_valid_trusted_environment(
 
     config = {
         "environment": "production",
+        "bootstrap_qualifier": "prdh659fds",
         "ecr": {
             "repository_name": "expense-tracker-prod",
             "image_scan_on_push": True,
@@ -292,6 +305,7 @@ def test_environment_trust_mode_rejects_explicit_null_trusted_environment(
 ):
     config = {
         "environment": "production",
+        "bootstrap_qualifier": "prdh659fds",
         "ecr": {
             "repository_name": "expense-tracker-prod",
             "image_scan_on_push": True,
@@ -325,6 +339,7 @@ def test_branch_trust_mode_rejects_trusted_environment(
 ):
     config = {
         "environment": "development",
+        "bootstrap_qualifier": "devh659fds",
         "ecr": {
             "repository_name": "expense-tracker-dev",
             "image_scan_on_push": True,
@@ -354,6 +369,7 @@ def test_branch_trust_mode_rejects_trusted_environment(
 def test_production_rejects_branch_trust_mode(tmp_path):
     config = {
         "environment": "production",
+        "bootstrap_qualifier": "prdh659fds",
         "ecr": {
             "repository_name": "expense-tracker-prod",
             "image_scan_on_push": True,
@@ -383,6 +399,7 @@ def test_production_rejects_branch_trust_mode(tmp_path):
 def test_non_production_rejects_environment_trust_mode(tmp_path, environment):
     config = {
         "environment": environment,
+        "bootstrap_qualifier": "devh659fds",
         "ecr": {
             "repository_name": f"expense-tracker-{environment}",
             "image_scan_on_push": True,
@@ -407,3 +424,127 @@ def test_non_production_rejects_environment_trust_mode(tmp_path, environment):
         ),
     ):
         load_config(environment, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "qualifier",
+    [
+        "a",
+        "0",
+        "hnb659fds",
+        "devh659fds",
+        "stgh659fds",
+        "prdh659fds",
+        "0123456789",
+        "custom01",
+    ],
+)
+def test_validate_bootstrap_qualifier_accepts_valid_values(qualifier):
+    assert validate_bootstrap_qualifier(qualifier) == qualifier
+
+
+@pytest.mark.parametrize(
+    ("qualifier", "error_message"),
+    [
+        (None, "non-empty string"),
+        ("", "non-empty string"),
+        ("   ", "non-empty string"),
+        ("\t", "non-empty string"),
+        ("\n", "non-empty string"),
+        (123, "non-empty string"),
+        (True, "non-empty string"),
+        ([], "non-empty string"),
+        (" devh659fds", "leading or trailing whitespace"),
+        ("devh659fds ", "leading or trailing whitespace"),
+        ("devh659fds\n", "leading or trailing whitespace"),
+        ("dev h659", "whitespace"),
+        ("dev\th659", "whitespace"),
+        ("dev\nh659", "whitespace"),
+        ("*", "wildcard"),
+        ("?", "wildcard"),
+        ("dev*", "wildcard"),
+        ("dev?", "wildcard"),
+        ("dev*h659", "wildcard"),
+        ("devh659fds1", "at most 10 characters"),
+        ("abcdefghijk", "at most 10 characters"),
+        ("DEVH659FDS", "lowercase alphanumeric"),
+        ("Dev123", "lowercase alphanumeric"),
+        ("dev-123", "lowercase alphanumeric"),
+        ("dev_123", "lowercase alphanumeric"),
+        ("dev.123", "lowercase alphanumeric"),
+        ("dev/123", "lowercase alphanumeric"),
+        ("dév123", "lowercase alphanumeric"),
+    ],
+)
+def test_validate_bootstrap_qualifier_rejects_invalid_values(
+    qualifier,
+    error_message,
+):
+    with pytest.raises(
+        ValueError,
+        match=f"bootstrap_qualifier.*{error_message}",
+    ):
+        validate_bootstrap_qualifier(qualifier)
+
+
+def test_missing_bootstrap_qualifier_in_config_raises(tmp_path):
+    config = {
+        "environment": "development",
+        "ecr": {
+            "repository_name": "expense-tracker-dev",
+            "image_scan_on_push": True,
+            "image_tag_mutability": "IMMUTABLE",
+            "max_image_count": 10,
+        },
+        "github_actions": {
+            "role_name": "GitHubActionsECRPublisher",
+            "cdk_deploy_role_name": "GitHubActionsCDKDeployer-development",
+            "cdk_deploy_trust_mode": "branch",
+        },
+    }
+
+    create_config(tmp_path, "development", config)
+
+    with pytest.raises(ValueError, match="bootstrap_qualifier"):
+        load_config("development", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("qualifier", "error_message"),
+    [
+        (None, "non-empty string"),
+        ("", "non-empty string"),
+        ("DEV123", "lowercase alphanumeric"),
+        ("dev-123", "lowercase alphanumeric"),
+        ("dev*", "wildcard"),
+        ("devh659fds1", "at most 10 characters"),
+    ],
+)
+def test_invalid_bootstrap_qualifier_in_config_raises(
+    tmp_path,
+    qualifier,
+    error_message,
+):
+    config = {
+        "environment": "development",
+        "bootstrap_qualifier": qualifier,
+        "ecr": {
+            "repository_name": "expense-tracker-dev",
+            "image_scan_on_push": True,
+            "image_tag_mutability": "IMMUTABLE",
+            "max_image_count": 10,
+        },
+        "github_actions": {
+            "role_name": "GitHubActionsECRPublisher",
+            "cdk_deploy_role_name": "GitHubActionsCDKDeployer-development",
+            "cdk_deploy_trust_mode": "branch",
+        },
+    }
+
+    create_config(tmp_path, "development", config)
+
+    with pytest.raises(
+        ValueError,
+        match=f"bootstrap_qualifier.*{error_message}",
+    ):
+        load_config("development", tmp_path)

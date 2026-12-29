@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,39 @@ ALLOWED_TRUST_MODES = {
     TRUST_MODE_BRANCH,
     TRUST_MODE_ENVIRONMENT,
 }
+
+MAX_BOOTSTRAP_QUALIFIER_LENGTH = 10
+BOOTSTRAP_QUALIFIER_PATTERN = re.compile(
+    rf"\A[a-z0-9]{{1,{MAX_BOOTSTRAP_QUALIFIER_LENGTH}}}\Z"
+)
+
+
+def validate_bootstrap_qualifier(qualifier: Any) -> str:
+    """Validate an AWS CDK bootstrap qualifier strictly."""
+    if not isinstance(qualifier, str) or not qualifier.strip():
+        raise ValueError("bootstrap_qualifier must be a non-empty string")
+    if qualifier != qualifier.strip():
+        raise ValueError(
+            "bootstrap_qualifier must not have leading or trailing whitespace"
+        )
+    if any(character.isspace() for character in qualifier):
+        raise ValueError("bootstrap_qualifier must not contain whitespace")
+    if "*" in qualifier or "?" in qualifier:
+        raise ValueError(
+            "bootstrap_qualifier must not contain wildcard characters "
+            "('*' or '?')"
+        )
+    if len(qualifier) > MAX_BOOTSTRAP_QUALIFIER_LENGTH:
+        raise ValueError(
+            "bootstrap_qualifier must be at most "
+            f"{MAX_BOOTSTRAP_QUALIFIER_LENGTH} characters long"
+        )
+    if not BOOTSTRAP_QUALIFIER_PATTERN.fullmatch(qualifier):
+        raise ValueError(
+            "bootstrap_qualifier must contain only lowercase alphanumeric "
+            "characters (a-z, 0-9)"
+        )
+    return qualifier
 
 
 def load_config(
@@ -62,6 +96,8 @@ def load_config(
         raise ValueError(
             f"Environment mismatch in configuration: expected {environment}"
         )
+
+    validate_bootstrap_qualifier(config.get("bootstrap_qualifier"))
 
     ecr_config = config.get("ecr")
 

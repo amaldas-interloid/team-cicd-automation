@@ -1,5 +1,6 @@
 {
   "environment": "staging",
+  "bootstrap_qualifier": "stgh659fds",
   "ecr": {
     "repository_name": "expense-tracker-staging",
     "image_scan_on_push": true,

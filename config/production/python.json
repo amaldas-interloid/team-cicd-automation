@@ -1,5 +1,6 @@
 {
   "environment": "production",
+  "bootstrap_qualifier": "prdh659fds",
   "ecr": {
     "repository_name": "expense-tracker-prod",
     "image_scan_on_push": true,

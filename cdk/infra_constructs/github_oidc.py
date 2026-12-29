@@ -7,6 +7,8 @@ from aws_cdk import (
 )
 from constructs import Construct
 
+from config_loader import validate_bootstrap_qualifier
+
 TRUST_MODE_BRANCH = "branch"
 TRUST_MODE_ENVIRONMENT = "environment"
 ALLOWED_TRUST_MODES = frozenset(
@@ -199,16 +201,7 @@ class GitHubActionsCdkDeploymentRole(Construct):
     ) -> None:
         super().__init__(scope, construct_id)
 
-        if (
-            not isinstance(bootstrap_qualifier, str)
-            or not bootstrap_qualifier.strip()
-        ):
-            raise ValueError("bootstrap_qualifier must be a non-empty string")
-        if bootstrap_qualifier != bootstrap_qualifier.strip():
-            raise ValueError(
-                "bootstrap_qualifier must not have leading or trailing "
-                "whitespace"
-            )
+        validate_bootstrap_qualifier(bootstrap_qualifier)
 
         github_principal = _build_github_oidc_principal(
             provider,
