@@ -121,6 +121,36 @@ on:
         type: string
         default: ""
 
+      ecs-deploy-role-arn:
+        description: AWS IAM role ARN for ECS deployment via OIDC
+        required: false
+        type: string
+        default: ""
+
+      ecs-cluster:
+        description: Amazon ECS cluster name
+        required: false
+        type: string
+        default: ""
+
+      ecs-service:
+        description: Amazon ECS service name
+        required: false
+        type: string
+        default: ""
+
+      ecs-task-definition-family:
+        description: Amazon ECS task definition family
+        required: false
+        type: string
+        default: ""
+
+      ecs-container-name:
+        description: Amazon ECS container name to update
+        required: false
+        type: string
+        default: backend
+
     secrets:
       DOCKERHUB_TOKEN:
         description: Docker Hub access token
@@ -450,6 +480,9 @@ jobs:
       contents: read
       id-token: write
 
+    outputs:
+      ecr-image-uri: ${{ steps.push-ecr.outputs.image-uri }}
+
     defaults:
       run:
         shell: bash
@@ -579,13 +612,158 @@ jobs:
           echo "$DOCKERHUB_USERNAME/$DOCKERHUB_REPOSITORY:$IMAGE_TAG"
 
       - name: Push Docker image to Amazon ECR
+        id: push-ecr
         if: inputs.ecr-repository != '' && inputs.aws-role-arn != '' && inputs.aws-region != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
         env:
           ECR_REGISTRY: ${{ env.ECR_REGISTRY }}
           ECR_REPOSITORY: ${{ inputs.ecr-repository }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
-          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          IMAGE_URI="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker push "$IMAGE_URI"
 
+          echo "image-uri=$IMAGE_URI" >> "$GITHUB_OUTPUT"
           echo "Successfully pushed:"
-          echo "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          echo "$IMAGE_URI"
+
+  deploy-ecs:
+    name: Deploy to ECS
+    needs: publish-image
+    if: >-
+      needs.publish-image.result == 'success' &&
+      needs.publish-image.outputs.ecr-image-uri != '' &&
+      inputs.ecr-repository != '' &&
+      inputs.aws-role-arn != '' &&
+      inputs.aws-region != '' &&
+      inputs.ecs-deploy-role-arn != '' &&
+      inputs.ecs-cluster != '' &&
+      inputs.ecs-service != '' &&
+      inputs.ecs-task-definition-family != '' &&
+      inputs.ecs-container-name != '' &&
+      github.event_name == 'push' &&
+      github.ref == format('refs/heads/{0}', inputs.image-publish-branch)
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ inputs.ecs-deploy-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: GitHubActions-ECS-${{ github.run_id }}
+          allowed-account-ids: ${{ inputs.aws-account-id }}
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Retrieve and update ECS task definition
+        id: update-task-definition
+        env:
+          AWS_REGION: ${{ inputs.aws-region }}
+          ECS_TASK_DEFINITION_FAMILY: ${{ inputs.ecs-task-definition-family }}
+          ECS_CONTAINER_NAME: ${{ inputs.ecs-container-name }}
+          IMAGE_URI: ${{ needs.publish-image.outputs.ecr-image-uri }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          CURRENT_TASK_DEF="$RUNNER_TEMP/current-task-definition.json"
+          UPDATED_TASK_DEF="$RUNNER_TEMP/updated-task-definition.json"
+          trap 'rm -f "$CURRENT_TASK_DEF" "$UPDATED_TASK_DEF"' EXIT
+
+          aws ecs describe-task-definition \
+            --region "$AWS_REGION" \
+            --task-definition "$ECS_TASK_DEFINITION_FAMILY" \
+            --query taskDefinition \
+            --output json > "$CURRENT_TASK_DEF"
+
+          MATCH_COUNT=$(jq -r \
+            --arg container_name "$ECS_CONTAINER_NAME" \
+            '[.containerDefinitions[]? | select(.name == $container_name)] | length' \
+            "$CURRENT_TASK_DEF")
+
+          if [ "$MATCH_COUNT" -ne 1 ]; then
+            echo "::error::Expected exactly 1 container named '$ECS_CONTAINER_NAME' in task definition family '$ECS_TASK_DEFINITION_FAMILY', found $MATCH_COUNT."
+            exit 1
+          fi
+
+          jq \
+            --arg container_name "$ECS_CONTAINER_NAME" \
+            --arg image_uri "$IMAGE_URI" \
+            '
+              .containerDefinitions |= map(
+                if .name == $container_name then
+                  .image = $image_uri
+                else
+                  .
+                end
+              )
+              | del(
+                  .taskDefinitionArn,
+                  .revision,
+                  .status,
+                  .requiresAttributes,
+                  .compatibilities,
+                  .registeredAt,
+                  .registeredBy
+                )
+            ' \
+            "$CURRENT_TASK_DEF" > "$UPDATED_TASK_DEF"
+
+          echo "Prepared updated task definition for family '$ECS_TASK_DEFINITION_FAMILY' container '$ECS_CONTAINER_NAME' with image '$IMAGE_URI'."
+
+          NEW_TASK_DEF_ARN=$(aws ecs register-task-definition \
+            --region "$AWS_REGION" \
+            --cli-input-json "file://$UPDATED_TASK_DEF" \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+
+          if [ -z "$NEW_TASK_DEF_ARN" ] || [ "$NEW_TASK_DEF_ARN" = "None" ]; then
+            echo "::error::Failed to register a new task definition revision for family '$ECS_TASK_DEFINITION_FAMILY'."
+            exit 1
+          fi
+
+          echo "Registered task definition: $NEW_TASK_DEF_ARN"
+          echo "task-definition-arn=$NEW_TASK_DEF_ARN" >> "$GITHUB_OUTPUT"
+
+      - name: Update ECS service
+        env:
+          AWS_REGION: ${{ inputs.aws-region }}
+          ECS_CLUSTER: ${{ inputs.ecs-cluster }}
+          ECS_SERVICE: ${{ inputs.ecs-service }}
+          TASK_DEFINITION_ARN: ${{ steps.update-task-definition.outputs.task-definition-arn }}
+        run: |
+          set -euo pipefail
+
+          aws ecs update-service \
+            --region "$AWS_REGION" \
+            --cluster "$ECS_CLUSTER" \
+            --service "$ECS_SERVICE" \
+            --task-definition "$TASK_DEFINITION_ARN" \
+            --query 'service.taskDefinition' \
+            --output text
+
+          echo "Updated ECS service '$ECS_SERVICE' in cluster '$ECS_CLUSTER' to task definition '$TASK_DEFINITION_ARN'."
+
+      - name: Wait for ECS service stability
+        env:
+          AWS_REGION: ${{ inputs.aws-region }}
+          ECS_CLUSTER: ${{ inputs.ecs-cluster }}
+          ECS_SERVICE: ${{ inputs.ecs-service }}
+        run: |
+          set -euo pipefail
+
+          aws ecs wait services-stable \
+            --region "$AWS_REGION" \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE"
+
+          echo "ECS service '$ECS_SERVICE' in cluster '$ECS_CLUSTER' is stable."
